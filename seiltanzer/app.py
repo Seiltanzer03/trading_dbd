@@ -1561,6 +1561,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except AIReviewWorkerBusy:
                 raise
             except StaleDecisionError:
+                data_unavailable = _unavailable_decision_inputs(snapshot, req_id)
+                if data_unavailable is not None:
+                    return data_unavailable
                 return JSONResponse(status_code=409, content=ai_error_body(
                     "stale_decision", "Котировка изменилась до вызова ИИ. Запросите новый разбор.",
                     req_id, retriable=True))
