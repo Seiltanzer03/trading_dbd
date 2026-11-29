@@ -471,7 +471,7 @@ class AISnapshotMaterializer:
             if (family_status.get('available_forecasts_at_capture')==0 and any(
                     row.get('trained_model_valid') is True
                     and row.get('target_provider')=='TradingView chart'
-                    and str(row.get('reason') or '').split(';')[0]=='REFERENCE_LATEST_COMPLETED_BAR_UNAVAILABLE'
+                    and str(row.get('reason') or '').startswith('REFERENCE_')
                     for row in (family_status.get('families') or {}).values())):
                 # Freeze this gap until an input event changes. Repeating the
                 # same calculation all weekend cannot produce a closed bar.
