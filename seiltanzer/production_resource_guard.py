@@ -218,9 +218,15 @@ def _wrap_heavy_refresh(method: Callable[..., Any]) -> Callable[..., Any]:
                 )
             )
             if should_shed:
-                _mark_pressure_degraded(owner, method_name, pressure)
                 _trim_allocator(min_interval_sec=0.0)
-                return None
+                # Recover the primary chain immediately when the allocator has
+                # released enough memory. The existing thresholds still apply.
+                if method_name == "refresh_chain":
+                    pressure = memory_pressure_state()
+                    should_shed = pressure["shed_optional_feeds"] or pressure["shed_all_heavy_feeds"]
+                if should_shed:
+                    _mark_pressure_degraded(owner, method_name, pressure)
+                    return None
             try:
                 return method(*args, **kwargs)
             finally:

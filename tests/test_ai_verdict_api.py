@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+import pytest
 import time
 
 import seiltanzer.app as app_module
@@ -186,12 +187,93 @@ def test_prose_fallback_keeps_api_mode_honest_with_valid_independent_opinion(tmp
     app, client = _client(tmp_path, monkeypatch, lambda _: {
         'verdict': 'LOCAL REPORT', 'model': 'deterministic-policy-fallback',
         'provider_failure': {'code': 'provider_rate_limit', 'retriable': True},
+        'provider_failure_scope': 'prose_only',
         'llm_shadow_decision': {'status': 'ok', 'policy': 'HOLD', 'model': 'structured-provider'}})
     try:
         body = client.post('/api/ai/verdict').json()
         assert body['mode'] == 'deterministic_fallback'
         assert body['degraded'] is True
         assert body['provider_error']['code'] == 'provider_rate_limit'
+        assert body['provider_error']['scope'] == 'prose_only'
         assert body['llm_shadow_decision']['status'] == 'ok'
+    finally:
+        app.state.engine.close()
+
+
+def test_total_provider_failure_cannot_carry_an_available_shadow(tmp_path, monkeypatch):
+    app, client = _client(tmp_path, monkeypatch, lambda _: {
+        'verdict': 'LOCAL REPORT', 'model': 'deterministic-policy-fallback',
+        'provider_failure': {'code': 'provider_unavailable', 'retriable': True},
+        'llm_shadow_decision': {'status': 'ok', 'policy': 'HOLD', 'model': 'old'}})
+    try:
+        response = client.post('/api/ai/verdict')
+        assert response.status_code == 200
+        assert response.json()['llm_shadow_decision']['status'] == 'unavailable'
+        row = next(c for c in response.json()['unified_edge_ensemble']['components']
+                   if c['component_id'] == 'current_llm')
+        assert row['effective_weight'] == 0
+    finally:
+        app.state.engine.close()
+
+
+@pytest.mark.parametrize("mode,code", [
+    ("STALE_DATA", "stale_decision_data"),
+    ("INPUTS_UNAVAILABLE", "decision_inputs_unavailable"),
+])
+def test_insufficient_live_inputs_stop_before_provider_and_journal(tmp_path, monkeypatch, mode, code):
+    app, client = _client(tmp_path, monkeypatch, lambda _: pytest.fail("provider called"))
+    snapshot = _snapshot()
+    if mode == "STALE_DATA":
+        snapshot["policy_manager"]["inputs"] = {"option_available": True, "chain_age_sec": 11225}
+    else:
+        snapshot["decision_input_blocker"] = "CURRENT_REFERENCE_MODEL_INPUTS_PENDING"
+    monkeypatch.setattr(app_module, "build_snapshot", lambda _: snapshot)
+    monkeypatch.setattr(app.state.engine.journal, "record_ai_verdict",
+                        lambda *_args: pytest.fail("new review was recorded"))
+    try:
+        response = client.post("/api/ai/verdict")
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == code
+        assert response.json()["decision_data"]["mode"] == mode
+        assert "management_decision" not in response.json()
+    finally:
+        app.state.engine.close()
+
+
+def test_indicative_price_rejects_review_during_initial_snapshot_build(tmp_path, monkeypatch):
+    from seiltanzer.ai_snapshot_materializer import install_ai_snapshot_materializer
+    app, client = _client(tmp_path, monkeypatch, lambda _: pytest.fail("provider called"))
+    engine = app.state.engine
+    monkeypatch.setattr(engine, "canonical_tick_payload", lambda **_: {
+        "instrument": "NAS100", "feeds": {"price": {
+            "value": 110., "source": "Bybit indicative", "production_authority": False,
+            "status": "delayed"}}})
+    try:
+        materializer = install_ai_snapshot_materializer(app)
+        assert materializer.status()["ready"] is False
+        assert materializer.status()["decision_input_blocker"] == "AUTHORITATIVE_PRICE_UNAVAILABLE"
+        response = client.post("/api/ai/verdict")
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "authoritative_price_unavailable"
+    finally:
+        engine.close()
+
+
+def test_chain_expiring_during_enrichment_never_calls_provider(tmp_path, monkeypatch):
+    from seiltanzer import active_management
+    app, client = _client(tmp_path, monkeypatch, lambda _: pytest.fail("provider called"))
+    snapshot = _snapshot()
+    snapshot["policy_manager"]["inputs"] = {"option_available": True, "chain_age_sec": 100}
+    monkeypatch.setattr(app_module, "build_snapshot", lambda _: snapshot)
+
+    def expire_source(out):
+        out["policy_manager"]["inputs"]["chain_age_sec"] = 1801
+
+    monkeypatch.setattr(active_management, "select_active_management", expire_source)
+    try:
+        response = client.post("/api/ai/verdict")
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "stale_decision_data"
+        assert not app.state.engine.journal.recent_ai_verdicts(1, limit=1)
     finally:
         app.state.engine.close()

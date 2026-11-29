@@ -94,7 +94,8 @@ def test_provider_timeout_is_retained_in_frozen_review_without_claiming_llm_opin
         'SELECT snapshot_json FROM ai_verdicts ORDER BY id DESC LIMIT 1').fetchone()[0]
     frozen = json.loads(raw)
     assert frozen['ai_provider_status'] == {
-        'mode': 'deterministic_fallback', 'code': 'provider_timeout', 'retriable': True}
+        'mode': 'deterministic_fallback', 'code': 'provider_timeout', 'retriable': True,
+        'scope': 'current_inference'}
     assert frozen['llm_shadow_decision']['status'] == 'unavailable'
     current = next(row for row in body['unified_edge_ensemble']['components']
                    if row['component_id'] == 'current_llm')

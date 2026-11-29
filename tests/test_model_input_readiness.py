@@ -1,36 +1,39 @@
 import pytest
 
-from seiltanzer.ai_snapshot_materializer import AISnapshotMaterializer,SnapshotNotReady
+from seiltanzer.ai_snapshot_materializer import AISnapshotMaterializer
 from test_ai_snapshot_materializer import FakeEngine,snapshot
 
 
-def receipt(count=0,trained=True,provider='TradingView chart'):
+def receipt(count=0,trained=True,provider='TradingView chart',reason='REFERENCE_LATEST_COMPLETED_BAR_UNAVAILABLE'):
     return {'contract_version':'family-runtime-forecast-receipt-v1','instrument':'GER40',
         'available_forecasts_at_capture':count,'families':{'session':{
             'trained_model_valid':trained,'target_provider':provider,
             'target_symbol':'FPMARKETS:GER40','forecast_available_at_capture':False,
-            'reason':'REFERENCE_LATEST_COMPLETED_BAR_UNAVAILABLE'}}}
+            'reason':reason}}}
 
 
 @pytest.mark.parametrize('had_ready_snapshot',[False,True])
-def test_missing_current_reference_cannot_be_published_as_ready_zero_forecast_review(monkeypatch,had_ready_snapshot):
+@pytest.mark.parametrize('reason',['REFERENCE_LATEST_COMPLETED_BAR_UNAVAILABLE','REFERENCE_IDENTITY_INVALID'])
+def test_missing_current_reference_finishes_once_but_blocks_new_decisions(monkeypatch,had_ready_snapshot,reason):
     from seiltanzer import edge_family_market
-    current=receipt(count=1 if had_ready_snapshot else 0)
+    current=receipt(count=1 if had_ready_snapshot else 0,reason=reason)
     monkeypatch.setattr(edge_family_market,'family_runtime_status',lambda _:current)
     mat=AISnapshotMaterializer(FakeEngine(),lambda _:snapshot())
     if had_ready_snapshot:
         mat._build_once()
         assert mat.status()['ready'] is True
-        current=receipt()
+        current=receipt(reason=reason)
     mat._build_once()
-    assert mat.status()['ready'] is False
-    assert mat.status()['invalidated_reason']=='CURRENT_REFERENCE_MODEL_INPUTS_PENDING'
+    assert mat.status()['ready'] is True
+    assert mat.status()['decision_ready'] is False
+    assert mat.status()['decision_input_blocker']=='CURRENT_REFERENCE_MODEL_INPUTS_PENDING'
     assert mat.status()['family_market_forecasts']['available_forecasts_at_capture']==0
-    with pytest.raises(SnapshotNotReady):mat.cached_build_snapshot(mat.engine)
+    assert mat.cached_build_snapshot(mat.engine)['decision_input_blocker']=='CURRENT_REFERENCE_MODEL_INPUTS_PENDING'
     current=receipt(count=1)
     mat._build_once()
     assert mat.status()['ready'] is True
     assert mat.status()['last_error'] is None
+    assert mat.status()['decision_ready'] is True
 
 
 @pytest.mark.parametrize('current',[receipt(count=1),receipt(trained=False),receipt(provider='Yahoo Finance via yfinance'),{}])

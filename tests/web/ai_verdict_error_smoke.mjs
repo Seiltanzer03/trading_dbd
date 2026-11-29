@@ -11,7 +11,9 @@ assert.match(timeoutWarning, /ai-timeout/);
 assert.doesNotMatch(aiProviderWarning({ degraded: true,
   provider_error: { code: '<secret-provider-body>' } }), /secret-provider-body/);
 assert.match(aiProviderWarning({ degraded: true, llm_shadow_decision: { status: 'ok' },
-  provider_error: { code: 'provider_timeout' } }), /СТРУКТУРИРОВАННЫЙ LLM ДОСТУПЕН/);
+  provider_error: { code: 'provider_timeout', scope: 'prose_only' } }), /СТРУКТУРИРОВАННЫЙ LLM ДОСТУПЕН/);
+assert.match(aiProviderWarning({ degraded: true, llm_shadow_decision: { status: 'ok' },
+  provider_error: { code: 'provider_timeout' } }), /LLM НЕДОСТУПЕН/);
 assert.doesNotMatch(aiProviderWarning({ degraded: true,
   llm_shadow_decision: { status: 'ok' } }), /LLM НЕДОСТУПЕН/);
 

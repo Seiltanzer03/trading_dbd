@@ -217,7 +217,9 @@ def wait_for_ai_snapshot_ready() -> dict:
 
     if status.get("current_trade_id") is not None:
         deadline = time.monotonic() + AI_MATERIALIZER_WAIT_SEC
-        while not status.get("ready") and time.monotonic() < deadline:
+        while (not status.get("ready")
+               and status.get("decision_input_blocker") != "AUTHORITATIVE_PRICE_UNAVAILABLE"
+               and time.monotonic() < deadline):
             print(
                 "/api/ai/snapshot/status: warming "
                 f"building={status.get('building')} reason={status.get('invalidated_reason')} "
@@ -225,8 +227,9 @@ def wait_for_ai_snapshot_ready() -> dict:
             )
             time.sleep(2.0)
             status = assert_route("/api/ai/snapshot/status")
-        assert status.get("ready") is True, status
-        assert status.get("building") is not True, status
+        if status.get("decision_input_blocker") != "AUTHORITATIVE_PRICE_UNAVAILABLE":
+            assert status.get("ready") is True, status
+            assert status.get("building") is not True, status
     return status
 
 
@@ -492,6 +495,21 @@ def verify_ai_verdict() -> None:
             verify_execution_reconciliation_contract(body, position)
             print('AI_VERDICT_RECONCILIATION_CONTRACT PASS new_command=False broker_state_verified=False llm_availability_not_proven=True')
             return
+        if code == 503 and ((body or {}).get("error") or {}).get("code") in {
+                "stale_decision_data", "decision_inputs_unavailable"}:
+            from seiltanzer.ai_api import AI_API_VERSION
+            assert set(body) == {"ok", "api_version", "error", "decision_data"}, body
+            assert body["ok"] is False and body["api_version"] == AI_API_VERSION, body
+            decision_data = body["decision_data"]
+            if body["error"]["code"] == "stale_decision_data":
+                assert decision_data.get("mode") == "STALE_DATA", body
+                assert decision_data.get("reason") in {
+                    "OPTION_CHAIN_TOO_OLD", "OPTION_CHAIN_CLOCK_UNAVAILABLE"}, body
+            else:
+                assert decision_data == {"mode": "INPUTS_UNAVAILABLE",
+                                         "reason": "CURRENT_REFERENCE_MODEL_INPUTS_PENDING"}, body
+            print("AI_VERDICT_DATA_BLOCK_CONTRACT PASS decision_published=False llm_availability_not_proven=True")
+            break
         if (code == 503 and isinstance(body, dict)
                 and isinstance(body.get("error"), dict)
                 and body["error"].get("code") == "authoritative_price_unavailable"):

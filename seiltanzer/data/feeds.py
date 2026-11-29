@@ -928,6 +928,9 @@ class MarketData:
         from ..reference_market_series import fetch_reference_series,validate_reference_series,SYMBOLS
         if self.demo or requested_code not in SYMBOLS:
             return
+        from ..production_resource_guard import memory_pressure_state
+        if memory_pressure_state()['level'] == 'critical':
+            return
         try:
             series=fetch_reference_series(requested_code,limit=120,timeout=5.)
             reason=validate_reference_series(series,requested_code,time.time(),runtime=True)
@@ -998,7 +1001,6 @@ class MarketData:
             except Exception:
                 pass
             return
-        self.refresh_family_reference(requested_code)
         self.refresh_decision_minute_reference(requested_code)
         try:
             import yfinance as yf

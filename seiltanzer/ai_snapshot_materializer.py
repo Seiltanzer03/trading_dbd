@@ -176,6 +176,11 @@ class AISnapshotMaterializer:
         except Exception:
             return None
 
+    def _indicative_price_only(self) -> bool:
+        authority = self._current_quote_authority()
+        return authority is not None and (
+            authority[1] is False or authority[0].startswith(("Bybit ", "yfinance ")))
+
     def _current_price(self, trade: dict[str, Any] | None) -> float | None:
         if not trade:
             return None
@@ -338,7 +343,7 @@ class AISnapshotMaterializer:
             if any(_crossed(baseline_r, live_r, boundary) for boundary in boundaries):
                 return "STRATEGY_OR_RISK_BOUNDARY_CROSSED"
         live_chain = self._current_chain_marker()
-        if chain_marker is not None and live_chain is not None and live_chain != chain_marker:
+        if live_chain is not None and live_chain != chain_marker:
             return "NEW_OPTION_CHAIN"
         return None
 
@@ -367,7 +372,7 @@ class AISnapshotMaterializer:
             return
         while not self._stop.is_set():
             reason = self._event_reason()
-            if reason and reason != "NO_ACTIVE_TRADE":
+            if reason and reason != "NO_ACTIVE_TRADE" and not self._indicative_price_only():
                 self.request_refresh(reason)
                 self._build_once()
             elif reason == "NO_ACTIVE_TRADE":
@@ -437,6 +442,7 @@ class AISnapshotMaterializer:
             baseline_publication = publication_marker(self.engine)
             baseline_completed_bar = merge_completed_bar_marker(
                 self._baseline_completed_bar,completed_bar_marker(self.engine))
+            chain_marker = self._current_chain_marker()
             with self._measure_build_phase("capture_market_inputs"):
                 market_inputs = capture_market_inputs(self.engine,lock_timeout_sec=.25)
             if getattr(market_inputs.market,'freeze_reason',None)=='MARKET_INPUT_FREEZE_BUSY':
@@ -465,15 +471,11 @@ class AISnapshotMaterializer:
             if (family_status.get('available_forecasts_at_capture')==0 and any(
                     row.get('trained_model_valid') is True
                     and row.get('target_provider')=='TradingView chart'
-                    and str(row.get('reason') or '').split(';')[0]=='REFERENCE_LATEST_COMPLETED_BAR_UNAVAILABLE'
+                    and str(row.get('reason') or '').startswith('REFERENCE_')
                     for row in (family_status.get('families') or {}).values())):
-                # A trained reference model awaiting its current closed bar is
-                # an input warmup, not a ready zero-forecast recommendation.
-                # Keep original clocks and use the existing bounded retry guard.
-                with self._lock:
-                    self._family_runtime_status=family_status
-                    self._invalidated_reason='CURRENT_REFERENCE_MODEL_INPUTS_PENDING'
-                raise RuntimeError('CURRENT_REFERENCE_MODEL_INPUTS_PENDING')
+                # Freeze this gap until an input event changes. Repeating the
+                # same calculation all weekend cannot produce a closed bar.
+                snapshot['decision_input_blocker'] = 'CURRENT_REFERENCE_MODEL_INPUTS_PENDING'
             final_trade = self.current_trade() or current_trade_row or {}
             completion_instrument, completion_quote_available, _ = self._current_quote()
             completion_r = self._current_r(final_trade)
@@ -496,7 +498,6 @@ class AISnapshotMaterializer:
             }
             boundaries = self._snapshot_boundaries(snapshot, final_trade)
             baseline_r = _finite(trigger.get("baseline_r"))
-            chain_marker = self._current_chain_marker()
             audit_price = (((snapshot.get("policy_manager") or {})
                             .get("input_audit") or {}).get("rows") or {}).get(
                                 "instrument_price") or {}
@@ -560,6 +561,7 @@ class AISnapshotMaterializer:
         trade = self.current_trade()
         current_trade = _trade_id(trade)
         live_r = self._current_r(trade)
+        indicative = current_trade is not None and self._indicative_price_only()
         with self._lock:
             age = max(0.0, now - self._built_at) if self._built_at is not None else None
             ready = bool(
@@ -568,9 +570,15 @@ class AISnapshotMaterializer:
                 and self._snapshot_trade_id == current_trade
                 and self._invalidated_reason is None
             )
+            from .management_contract import stale_option_decision_data
+            data_block = stale_option_decision_data(self._snapshot or {}, now=now)
+            blocker = ('AUTHORITATIVE_PRICE_UNAVAILABLE' if indicative else
+                       (data_block or {}).get('reason') or (self._snapshot or {}).get('decision_input_blocker'))
             return {
                 "version": MATERIALIZER_VERSION,
                 "ready": ready,
+                "decision_ready": ready and blocker is None,
+                "decision_input_blocker": blocker,
                 "building": self._building,
                 "current_trade_id": current_trade,
                 "current_instrument": canonical_instrument_code((trade or {}).get('instrument')),
@@ -690,6 +698,11 @@ def install_ai_snapshot_materializer(app: Any) -> AISnapshotMaterializer:
         if unresolved:
             from .ai_api import reconciliation_response
             return reconciliation_response(unresolved, request_id)
+        if trade is not None and materializer._indicative_price_only():
+            from .ai_api import error_body
+            return JSONResponse(status_code=503, content=error_body(
+                'authoritative_price_unavailable',
+                'Авторитетная текущая цена инструмента недоступна', request_id, retriable=True))
         reason = materializer._event_reason()
         if reason:
             if reason != "NO_ACTIVE_TRADE":
