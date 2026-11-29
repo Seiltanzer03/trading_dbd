@@ -15,6 +15,7 @@ from .position_state import StaleDecisionError, BrokerReconciliationRequired
 
 _DETACHED = ContextVar('ai_detached_review', default=False)
 _JOB = ContextVar('ai_review_job', default=None)
+_PROVIDER_ADMISSION = ContextVar('ai_provider_admission', default=None)
 MAX_JOB_AGE_SEC = 120.
 
 
@@ -53,6 +54,22 @@ def assert_review_deadline():
     job = _JOB.get()
     if job is not None and time.monotonic() - job.started >= MAX_JOB_AGE_SEC:
         raise StaleDecisionError('background review deadline expired')
+
+
+@contextlib.contextmanager
+def provider_admission_scope(guard):
+    token = _PROVIDER_ADMISSION.set(guard)
+    try:
+        yield
+    finally:
+        _PROVIDER_ADMISSION.reset(token)
+
+
+def assert_provider_admission():
+    assert_review_deadline()
+    guard = _PROVIDER_ADMISSION.get()
+    if guard is not None:
+        guard()
 
 
 class ReviewJobs:

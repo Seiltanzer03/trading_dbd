@@ -144,6 +144,22 @@ def test_actual_independent_provider_transport_uses_detached_bound(monkeypatch):
     assert result['llm_shadow_decision']['status'] == 'ok'
 
 
+def test_live_admission_cannot_be_bypassed_during_provider_request_preparation(monkeypatch):
+    from seiltanzer.ai_review_jobs import provider_admission_scope
+    from seiltanzer.ai_runtime_report_v20 import request_explanation_with_shadow
+    from seiltanzer.position_state import StaleDecisionError
+    from test_ai_provider_explanation import _snapshot
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'test-only')
+    monkeypatch.setattr('seiltanzer.ai_provider_transport.post_json',
+                        lambda *_args, **_kwargs: pytest.fail('provider request sent'))
+
+    def now_indicative():
+        raise StaleDecisionError('indicative quote')
+
+    with provider_admission_scope(now_indicative), pytest.raises(StaleDecisionError, match='indicative quote'):
+        request_explanation_with_shadow(_snapshot())
+
+
 def test_cancelled_poll_does_not_cancel_admitted_review():
     from fastapi.responses import JSONResponse
     from seiltanzer.ai_review_jobs import ReviewJobs

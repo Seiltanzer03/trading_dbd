@@ -538,13 +538,13 @@ def request_explanation_with_shadow(
     try:
         with phase('provider_http'):
             from .ai_provider_transport import post_json
-            from .ai_review_jobs import assert_review_deadline, provider_transport_timeout
+            from .ai_review_jobs import assert_provider_admission, provider_transport_timeout
             from .management_contract import stale_option_decision_data
-            assert_review_deadline()
             if ((authority.get('materialization') or {}).get('deterministic_snapshot') is True
                     and stale_option_decision_data(authority)):
                 from .position_state import StaleDecisionError
                 raise StaleDecisionError('Опционная цепочка устарела до отправки запроса')
+            assert_provider_admission()
             response = post_json("https://openrouter.ai/api/v1/chat/completions",
                                  body=body, proxy=proxy,
                                  headers=_provider._provider_headers(key), timeout=provider_transport_timeout())

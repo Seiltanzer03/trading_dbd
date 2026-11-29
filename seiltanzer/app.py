@@ -1547,8 +1547,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if data_unavailable is not None:
                     return data_unavailable
                 from .ai_snapshot_market_refresh import assert_live_review_compatible
-                assert_live_review_compatible(engine, snapshot)
-                return request_verdict(snapshot)
+                from .ai_review_jobs import provider_admission_scope
+
+                def verify_quote():
+                    assert_live_review_compatible(engine, snapshot)
+
+                verify_quote()
+                with provider_admission_scope(verify_quote):
+                    return request_verdict(snapshot)
 
             try:
                 result = await trace.to_thread('provider', request_current_verdict)
