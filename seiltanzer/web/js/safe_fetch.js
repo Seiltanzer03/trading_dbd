@@ -3,7 +3,8 @@
 
 export function aiProviderWarning(body = {}) {
   if (!body.degraded) return '';
-  const structured = body.llm_shadow_decision?.status === 'ok';
+  const structured = body.llm_shadow_decision?.status === 'ok'
+    && (body.provider_error?.scope === 'prose_only' || !body.provider_error);
   const title = structured
     ? 'ТЕКСТОВЫЙ ОТЧЁТ ЛОКАЛЬНЫЙ · СТРУКТУРИРОВАННЫЙ LLM ДОСТУПЕН'
     : 'LLM НЕДОСТУПЕН · ПОКАЗАН DETERMINISTIC РАЗБОР';
@@ -17,8 +18,8 @@ export function aiProviderWarning(body = {}) {
     provider_input_too_large: 'входные данные превысили лимит подготовки запроса',
   };
   const code = body.provider_error?.code;
-  const reason = !structured && Object.hasOwn(reasons, code)
-    ? `\nПричина: ${reasons[code]} (${code}).` : '';
+  const reason = Object.hasOwn(reasons, code)
+    ? `\n${structured ? 'Сбой текстового канала' : 'Причина'}: ${reasons[code]} (${code}).` : '';
   return `${title}${reason}\nID: ${body.request_id || '—'}\n\n`;
 }
 

@@ -28,7 +28,8 @@ def test_source_rejection_reports_actual_failed_checks_without_admitting_models(
         intraday_source_authority=patch,intraday_ohlcv=[]))
     attach_market_family_context(engine,s)
     c=s['edge_family_market_context']
-    assert c['reason']=='MARKET_SOURCE_IDENTITY_OR_CLOCK_INVALID'
+    assert c['reason']==('MARKET_SOURCE_OBSERVATION_STALE' if failed=='stale_observation'
+                         else 'MARKET_SOURCE_IDENTITY_OR_CLOCK_INVALID')
     assert failed in c['failed_source_checks']
     assert c['available'] is False and c['families']=={}
 

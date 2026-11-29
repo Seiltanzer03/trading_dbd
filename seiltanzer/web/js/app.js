@@ -1247,7 +1247,9 @@ $('#btn-ai-verdict').addEventListener('click', async () => {
     const status = err.status ? ` · HTTP ${err.status}` : '';
     const req = err.requestId ? `\nID: ${err.requestId}` : '';
     const needsReconciliation = err.code === 'broker_reconciliation_required' && err.reconciliation;
-    const title = needsReconciliation ? 'ПОДТВЕРДИТЕ СОСТОЯНИЕ ПОЗИЦИИ' : `ИИ-РАЗБОР НЕДОСТУПЕН${status}`;
+    const title = needsReconciliation ? 'ПОДТВЕРДИТЕ СОСТОЯНИЕ ПОЗИЦИИ'
+      : err.code === 'stale_decision_data' ? 'УСТАРЕВШИЕ ДАННЫЕ · STALE_DATA'
+      : `ИИ-РАЗБОР НЕДОСТУПЕН${status}`;
     out.textContent = `${title}: ${err.message}${req}`;
     if (needsReconciliation) {
       $('#ai-edge-management').replaceChildren();
@@ -1255,7 +1257,8 @@ $('#btn-ai-verdict').addEventListener('click', async () => {
       mountBrokerReconciliation($('#ai-management-execution'), err.reconciliation, apiPost,
         async () => { await refreshJournalAndSetups(); await refreshArmed(); });
     }
-    if (['authoritative_price_unavailable', 'ai_review_deadline', 'ai_review_transport_timeout']
+    if (['authoritative_price_unavailable', 'stale_decision_data', 'decision_inputs_unavailable',
+        'ai_review_deadline', 'ai_review_transport_timeout']
         .includes(err.code) && requestTradeId !== null) {
       const errorText = out.textContent;
       const archive = document.createElement('button');

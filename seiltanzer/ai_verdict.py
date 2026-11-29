@@ -581,6 +581,8 @@ def request_verdict(snapshot: dict) -> dict:
         code = str(exc).strip() or "SHADOW_PROVIDER_FAILURE"
         shadow = _unavailable_llm_shadow(snapshot, code)
     result["llm_shadow_decision"] = shadow
+    if result.get("provider_failure") and shadow.get("status") == "ok":
+        result["provider_failure_scope"] = "prose_only"
     verdict = result.get("verdict")
     if isinstance(verdict, str):
         result["verdict"] = _append_llm_shadow_section(verdict, shadow)

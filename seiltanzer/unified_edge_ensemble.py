@@ -428,7 +428,8 @@ def collect_components(snapshot, candidates, current_llm=None, excluded_working_
     # An explicitly flat vector contains no relative opinion. Preserve legacy
     # sparse choices and differentiated opinions, regardless of self-confidence.
     flat_scores = len(scores) > 1 and max(scores.values()) == min(scores.values())
-    llm_available = llm.get("status") == "ok" and bool(scores) and not flat_scores
+    hold_only = admissible_policies == {"HOLD"}
+    llm_available = llm.get("status") == "ok" and bool(scores) and not flat_scores and not hold_only
     action = llm.get("working_action") or {}
     llm_families, rejected_families = _llm_lineage(snapshot, llm, evidence.get("families"))
     if global_flat_scores and working['accepted_count']:
@@ -449,6 +450,7 @@ def collect_components(snapshot, candidates, current_llm=None, excluded_working_
                  "model_version": llm.get("model") or llm.get("contract_version"),
                  "reason": (("CURRENT_LLM_POLICY_SCORE_CONTRADICTION" if contradictory else
                              "STRUCTURED_LLM_PREFERENCE" if llm_available else
+                             "HOLD_ONLY_ADMITTED_ACTION" if hold_only and llm.get("status") == "ok" else
                              "CURRENT_LLM_NO_RELATIVE_PREFERENCE" if flat_scores else "CURRENT_LLM_UNAVAILABLE")
                             + (";EVIDENCE_LINEAGE_EXCLUDED_BY_SNAPSHOT_BYTE_BUDGET"
                                if lineage_status.get("available") is False else "")),
@@ -886,7 +888,10 @@ def build_unified_ensemble(snapshot, current_llm=None, scheme="balanced", *, inc
             "expert_registry": registry, "component_order": list(component_ids),
             "nominal_weights": {identity: schemes[scheme].get(identity, 0.) for identity in component_ids},
             "selected_policy": selected.get("policy") if selected else None,
-            "reason": "WEIGHTED_AUTHORIZED_CANDIDATES" if selected else "NO_AUTHORIZED_CANDIDATE",
+            "reason": ("HOLD_ONLY_ADMITTED_ACTION" if selected and selected["policy"] == "HOLD"
+                       and not any(row.get("policy") != "HOLD" and row.get("eligible") is True
+                                   for row in candidates)
+                       else "WEIGHTED_AUTHORIZED_CANDIDATES" if selected else "NO_AUTHORIZED_CANDIDATE"),
             "selection_diagnostics": selected.get('selection_diagnostics') if selected else None,
             "candidates": candidates, "components": components, "edge_families": families,
             'research_working_context': deepcopy(research_context_audit(snapshot)) if 'research_working_context' in snapshot else {},

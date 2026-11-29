@@ -1,6 +1,39 @@
 """Small decision-critical contracts shared by full and compact snapshots."""
 from __future__ import annotations
 
+import math
+import time
+
+MAX_DECISION_OPTION_AGE_SEC = 1800
+
+
+def stale_option_decision_data(snapshot: dict, *, now: float | None = None) -> dict | None:
+    """Keep old option scenarios in diagnostics and out of new live decisions."""
+    manager = snapshot.get("policy_manager") or {}
+    inputs = manager.get("inputs") or {}
+    chain = ((manager.get("input_audit") or {}).get("rows") or {}).get("option_chain") or {}
+    if inputs.get("option_available") is not True and chain.get("available") is not True:
+        return None
+    age = inputs.get("chain_age_sec")
+    if age is None:
+        age = chain.get("age_sec")
+    captured = snapshot.get("captured_ts")
+    as_of = time.time() if now is None else now
+    source_ts = chain.get("timestamp")
+    if isinstance(source_ts, (float, int)) and not isinstance(source_ts, bool) and math.isfinite(source_ts):
+        age = as_of - source_ts
+        captured = None
+    if (not isinstance(age, (float, int)) or isinstance(age, bool)
+            or not math.isfinite(age) or age < 0):
+        return {"mode": "STALE_DATA", "reason": "OPTION_CHAIN_CLOCK_UNAVAILABLE",
+                "age_sec": None, "max_age_sec": MAX_DECISION_OPTION_AGE_SEC}
+    if isinstance(captured, (int, float)) and math.isfinite(captured):
+        age += max(0.0, as_of - captured)
+    if age > MAX_DECISION_OPTION_AGE_SEC:
+        return {"mode": "STALE_DATA", "reason": "OPTION_CHAIN_TOO_OLD",
+                "age_sec": round(age, 1), "max_age_sec": MAX_DECISION_OPTION_AGE_SEC}
+    return None
+
 _LEVELS = {"высокая": 2, "high": 2, "средняя": 1, "medium": 1, "низкая": 0, "low": 0}
 _NAMES = {2: "высокая", 1: "средняя", 0: "низкая"}
 

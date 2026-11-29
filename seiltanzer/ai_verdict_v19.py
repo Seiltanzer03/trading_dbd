@@ -795,6 +795,8 @@ def _unified_command_sections(lines: list[str], snapshot: dict) -> list[str]:
         instruction = 'Новое исполнение по этому отчёту не требуется; уже исполненное действие не повторять.'
     top = [f'**ДЕЙСТВИЕ СЕЙЧАС** — {policy}: {instruction}',
            f"Авторитет: {decision.get('authority') or '—'}; статус {decision.get('execution_status') or '—'}; decision_id={decision.get('decision_id') or '—'}."]
+    if decision.get('decision_basis') == 'HOLD_ONLY_ADMITTED_ACTION':
+        top.append('Другие действия не прошли условия допуска. Рыночное преимущество удержания не подтверждено.')
     from .ai_verdict_v9 import _previous_text
     top.append(_previous_text(decision))
     protection = decision.get('stop_execution_context') or {}

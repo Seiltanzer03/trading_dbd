@@ -196,6 +196,8 @@ def _unified_operational_choice(engine, snapshot: dict, trade: dict,
         "scores_determine_winner": True, "single_authority": True,
         "reason": "единое ранжирование всех допустимых обычных и расширенных действий"}
     decision = _refresh_management_decision(engine, snapshot, trade)
+    if decision.get("policy") == "HOLD" and policy == "HOLD":
+        decision["decision_basis"] = audit.get("reason")
     if policy not in EXTENDED_POLICIES:
         if decision.get("policy") != policy:
             audit["operational_guard_reason"] = decision.get("reason") or "OPERATIONAL_GUARD_CHANGED_POLICY"
@@ -240,6 +242,9 @@ def _assert_unified_review_current(engine, snapshot, trade, audit):
     """Read-only publication/delivery guard over actual position and live quote."""
     from .ai_review_jobs import assert_review_deadline
     assert_review_deadline()
+    from .management_contract import stale_option_decision_data
+    if stale_option_decision_data(snapshot):
+        raise StaleDecisionError('Опционная цепочка устарела во время разбора')
     with engine.journal._lock, engine.position._lock:
         active = engine.journal.active_trade()
         if not active or int(active['id']) != int(trade['id']) or active.get('status') != 'open':
@@ -325,6 +330,24 @@ def _publish_unified_review(engine, snapshot: dict, result: dict, review_id: str
         result["management_calculation_audit"] = calculation_audit(snapshot)
         engine.journal.record_ai_verdict(int(active["id"]), snapshot, result["verdict"], result.get("model"))
     return decision
+
+
+def _unavailable_decision_inputs(snapshot, request_id):
+    from .management_contract import stale_option_decision_data
+    block = stale_option_decision_data(snapshot)
+    if block:
+        code = 'stale_decision_data'
+        message = 'Опционная цепочка устарела. Нового решения нет. Можно открыть сохранённый разбор.'
+    elif snapshot.get('decision_input_blocker') == 'CURRENT_REFERENCE_MODEL_INPUTS_PENDING':
+        code = 'decision_inputs_unavailable'
+        message = 'Нет актуальных закрытых свечей для обученных моделей. Нового решения нет.'
+        block = {'mode': 'INPUTS_UNAVAILABLE', 'reason': snapshot['decision_input_blocker']}
+    else:
+        return None
+    return JSONResponse(status_code=503, content={
+        **ai_error_body(code, message, request_id, retriable=True),
+        'decision_data': block,
+    }, headers={'Cache-Control': 'no-store'})
 
 
 def _attach_family_source_bundle(engine, snapshot: dict) -> None:
@@ -819,7 +842,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             context=copy_context()
             return await asyncio.get_running_loop().run_in_executor(source_executor,context.run,function)
 
-        last = {"price": 0.0, "proxy_price": 0.0, "intraday": 0.0, "vols": 0.0,
+        last = {"price": 0.0, "proxy_price": 0.0, "intraday": 0.0, "vols": 0.0, "family_reference": 0.0,
                 "daily": 0.0, "chain": 0.0, "iv_surface": 0.0, "correlation": 0.0, "bybit": 0.0,
                 'decision_metrics':0.0,'family_sources':0.0}
         running: dict[str, asyncio.Task] = {}
@@ -838,6 +861,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "proxy_price": 1.0 if (settings.demo or settings.stream)
                            else settings.proxy_poll_sec,
             "intraday": 60.0,
+            "family_reference": 60.0,
             "vols": 5.0 if settings.demo else settings.vol_poll_sec,
             "daily": 30.0 if settings.demo else 300.0,
             "chain": 1.0 if settings.demo else settings.chain_poll_sec,
@@ -851,6 +875,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "price": engine.market.refresh_price,
             "proxy_price": engine.market.refresh_proxy_price,
             "intraday": lambda: _refresh_intraday_archive(engine),
+            "family_reference": lambda: engine.market.refresh_family_reference(engine.market.instrument_code),
             "vols": engine.market.refresh_vols,
             "daily": engine.market.refresh_daily,
             "chain": engine.market.refresh_chain,
@@ -1416,6 +1441,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "execution_barrier": barrier,
                     },
                 )
+            data_unavailable = _unavailable_decision_inputs(snapshot, req_id)
+            if data_unavailable is not None:
+                return data_unavailable
             ai_last_call = time.monotonic()
             trade_id = int(snapshot["trade_id"])
             # Finalize the economic state at the API boundary. Policy analysis
@@ -1453,6 +1481,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             from .ai_snapshot_market_refresh import refresh_frozen_comparison
             try:
                 snapshot = await trace.to_thread('market_refresh', refresh_frozen_comparison, engine, snapshot)
+                data_unavailable = _unavailable_decision_inputs(snapshot, req_id)
+                if data_unavailable is not None:
+                    return data_unavailable
             except StaleDecisionError as exc:
                 materializer = getattr(app.state, 'ai_snapshot_materializer', None)
                 if materializer is not None:
@@ -1531,7 +1562,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
             if provider_failure:
                 from .llm_decision_shadow import unavailable_shadow
-                if not isinstance(result.get('llm_shadow_decision'), dict):
+                shadow = result.get('llm_shadow_decision')
+                independent = (result.get('provider_failure_scope') == 'prose_only'
+                               and isinstance(shadow, dict) and shadow.get('status') == 'ok')
+                if not independent:
                     result['llm_shadow_decision'] = unavailable_shadow(snapshot, provider_failure['code'])
                 # Freeze only normalized code-owned diagnostics, never raw
                 # provider bodies/credentials. A later audit must distinguish
@@ -1540,6 +1574,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     'mode': 'deterministic_fallback' if degraded else 'llm',
                     'code': provider_failure['code'],
                     'retriable': provider_failure.get('retriable') is True,
+                    'scope': 'prose_only' if independent else 'current_inference',
                 }
             try:
                 from .unified_edge_ensemble import build_unified_ensemble

@@ -652,8 +652,11 @@ def attach_market_family_context(engine, snapshot):
     legacy_reason=None
     if failed:
         context['failed_source_checks'] = failed
-        legacy_reason=('MARKET_SOURCE_AUTHORITY_UNAVAILABLE' if authority_invalid
-                       else 'MARKET_SOURCE_IDENTITY_OR_CLOCK_INVALID')
+        if failed == ['stale_observation']:
+            legacy_reason = 'MARKET_SOURCE_OBSERVATION_STALE'
+        else:
+            legacy_reason = ('MARKET_SOURCE_AUTHORITY_UNAVAILABLE' if authority_invalid
+                             else 'MARKET_SOURCE_IDENTITY_OR_CLOCK_INVALID')
     completed = completed_live_bars(getattr(feed, 'intraday_ohlcv', []), cutoff)
     origin = math.floor(cutoff/300)*300
     if legacy_reason is None and (not completed or completed[-1]['bar_end_ts'] != origin):

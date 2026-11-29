@@ -99,7 +99,9 @@ def success_body(result: dict, req_id: str, *, degraded: bool = False,
     if isinstance(candidates, list):
         body["active_management_candidates"] = candidates
     if provider_failure:
-        body["provider_error"] = provider_failure
+        body["provider_error"] = ({**provider_failure, "scope": "prose_only"}
+                                  if result.get("provider_failure_scope") == "prose_only"
+                                  else provider_failure)
     if result.get("captured_ts") is not None:
         body["captured_ts"] = result["captured_ts"]
     return body

@@ -48,6 +48,17 @@ def test_current_llm_changes_authorized_ranking_without_confidence_weights():
     json.dumps(audit, allow_nan=False)
 
 
+def test_only_hold_admitted_has_no_relative_llm_vote():
+    frozen = snapshot()
+    frozen["policy_manager"]["selection_rule"]["eligible"] = ["HOLD"]
+    audit = build_unified_ensemble(frozen, llm(policy="HOLD", policy_scores={
+        "HOLD": 1., "CLOSE_10": -1., "CLOSE_25": -1.}))
+    current = next(c for c in audit["components"] if c["component_id"] == "current_llm")
+    assert audit["selected_policy"] == "HOLD"
+    assert audit["reason"] == "HOLD_ONLY_ADMITTED_ACTION"
+    assert current["effective_weight"] == 0
+
+
 @pytest.mark.parametrize("value", [0., .7, -1.])
 def test_flat_llm_scores_do_not_consume_ranking_budget(value):
     audit = build_unified_ensemble(snapshot(), llm(policy="HOLD", policy_scores={

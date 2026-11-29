@@ -78,6 +78,9 @@ def refresh_frozen_comparison(engine, snapshot):
     from .ai_policy_base import extract_policy_inputs
     inputs = extract_policy_inputs(tick)
     out['policy_manager']['inputs'] = inputs.as_dict()
+    from .management_contract import stale_option_decision_data
+    if stale_option_decision_data(out):
+        return out
     # Retain full-precision machine coordinates, never round into a barrier.
     out['policy_manager']['inputs']['r0'] = out['trade_geometry']['current_r']
     geometry = out['trade_geometry']

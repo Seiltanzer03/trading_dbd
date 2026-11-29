@@ -21,7 +21,7 @@ def fixture(monkeypatch, price=111.):
     tick = dict(ts=1100., instrument='NAS100', trade=row,
                 feeds={'price': {'value': price, 'status': 'live', 'source': 'TradingView stream OANDA:NAS100USD', 'ts': 1099.}},
                 prob={'available': True, 'r': (price-100.)/10., 'T': 3.}, cone={'sigma_R': .2},
-                market={'available': True, 'horizon_years': 60./525600.}, ladder={'max_r': 1.})
+                market={'available': True, 'chain_age_sec': 60., 'horizon_years': 60./525600.}, ladder={'max_r': 1.})
     engine = SimpleNamespace(canonical_tick_payload=lambda: deepcopy(tick))
     monkeypatch.setattr(refresh.time, 'time', lambda: 1100.)
     return engine, s, tick

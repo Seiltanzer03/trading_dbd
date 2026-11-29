@@ -1,6 +1,6 @@
 import pytest
 
-from seiltanzer.ai_snapshot_materializer import AISnapshotMaterializer,SnapshotNotReady
+from seiltanzer.ai_snapshot_materializer import AISnapshotMaterializer
 from test_ai_snapshot_materializer import FakeEngine,snapshot
 
 
@@ -13,7 +13,7 @@ def receipt(count=0,trained=True,provider='TradingView chart'):
 
 
 @pytest.mark.parametrize('had_ready_snapshot',[False,True])
-def test_missing_current_reference_cannot_be_published_as_ready_zero_forecast_review(monkeypatch,had_ready_snapshot):
+def test_missing_current_reference_finishes_once_but_blocks_new_decisions(monkeypatch,had_ready_snapshot):
     from seiltanzer import edge_family_market
     current=receipt(count=1 if had_ready_snapshot else 0)
     monkeypatch.setattr(edge_family_market,'family_runtime_status',lambda _:current)
@@ -23,14 +23,16 @@ def test_missing_current_reference_cannot_be_published_as_ready_zero_forecast_re
         assert mat.status()['ready'] is True
         current=receipt()
     mat._build_once()
-    assert mat.status()['ready'] is False
-    assert mat.status()['invalidated_reason']=='CURRENT_REFERENCE_MODEL_INPUTS_PENDING'
+    assert mat.status()['ready'] is True
+    assert mat.status()['decision_ready'] is False
+    assert mat.status()['decision_input_blocker']=='CURRENT_REFERENCE_MODEL_INPUTS_PENDING'
     assert mat.status()['family_market_forecasts']['available_forecasts_at_capture']==0
-    with pytest.raises(SnapshotNotReady):mat.cached_build_snapshot(mat.engine)
+    assert mat.cached_build_snapshot(mat.engine)['decision_input_blocker']=='CURRENT_REFERENCE_MODEL_INPUTS_PENDING'
     current=receipt(count=1)
     mat._build_once()
     assert mat.status()['ready'] is True
     assert mat.status()['last_error'] is None
+    assert mat.status()['decision_ready'] is True
 
 
 @pytest.mark.parametrize('current',[receipt(count=1),receipt(trained=False),receipt(provider='Yahoo Finance via yfinance'),{}])
