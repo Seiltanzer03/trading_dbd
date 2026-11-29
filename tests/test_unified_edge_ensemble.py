@@ -56,6 +56,8 @@ def test_only_hold_admitted_has_no_relative_llm_vote():
     current = next(c for c in audit["components"] if c["component_id"] == "current_llm")
     assert audit["selected_policy"] == "HOLD"
     assert audit["reason"] == "HOLD_ONLY_ADMITTED_ACTION"
+    assert audit["selection_diagnostics"]["basis"] == audit["reason"]
+    assert audit["selection_diagnostics"]["weighted_score"] is None
     assert current["effective_weight"] == 0
 
 

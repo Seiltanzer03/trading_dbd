@@ -733,12 +733,16 @@ def rank_candidates(candidates, specs, snapshot, nominal, excluded=None):
         margin_retained = True
     if selected:
         tied = [row for row in allowed if row['score'] == selected['score']]
-        basis = ('HOLD_STABILITY_MARGIN' if margin_retained else
+        hold_only = selected['policy'] == 'HOLD' and not any(
+            row.get('policy') != 'HOLD' and row.get('eligible') is True for row in rows)
+        basis = ('HOLD_ONLY_ADMITTED_ACTION' if hold_only else
+                 'HOLD_STABILITY_MARGIN' if margin_retained else
                  'WEIGHTED_SCORE' if len(tied) == 1 else
                  'HOLD_TIE_PRIORITY' if selected['policy'] == 'HOLD' else
                  'SMALLER_BASE_INTERVENTION' if len({BASE.get(row['policy'], .05) for row in tied}) > 1 else
                  'DECLARED_POLICY_ORDER_AND_CANDIDATE_ID')
-        selected['selection_diagnostics'] = {'basis': basis, 'weighted_score': selected['score'],
+        selected['selection_diagnostics'] = {'basis': basis,
+            'weighted_score': None if hold_only else selected['score'],
             'equal_score_candidate_ids': sorted(row['candidate_id'] for row in tied),
             'hold_score_margin': HOLD_SCORE_MARGIN,
             'unclipped_utility_used_for_tie_break': False}
@@ -888,9 +892,8 @@ def build_unified_ensemble(snapshot, current_llm=None, scheme="balanced", *, inc
             "expert_registry": registry, "component_order": list(component_ids),
             "nominal_weights": {identity: schemes[scheme].get(identity, 0.) for identity in component_ids},
             "selected_policy": selected.get("policy") if selected else None,
-            "reason": ("HOLD_ONLY_ADMITTED_ACTION" if selected and selected["policy"] == "HOLD"
-                       and not any(row.get("policy") != "HOLD" and row.get("eligible") is True
-                                   for row in candidates)
+            "reason": ("HOLD_ONLY_ADMITTED_ACTION" if selected and
+                       selected["selection_diagnostics"]["basis"] == "HOLD_ONLY_ADMITTED_ACTION"
                        else "WEIGHTED_AUTHORIZED_CANDIDATES" if selected else "NO_AUTHORIZED_CANDIDATE"),
             "selection_diagnostics": selected.get('selection_diagnostics') if selected else None,
             "candidates": candidates, "components": components, "edge_families": families,
