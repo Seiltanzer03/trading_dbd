@@ -382,10 +382,12 @@ jobs:
 
             # A real restart on 2026-11-27 reached the end of schema checking
             # 901 seconds after the process started. Allow up to 22 minutes of
-            # two-second delays for all startup phases, with unchanged probes.
+            # elapsed time for all startup phases, with unchanged probes.
             cold_start_attempts=660
+            cold_start_deadline=$((SECONDS + 1320))
             ready=0
             for attempt in $(seq 1 "$cold_start_attempts"); do
+              if [ "$SECONDS" -ge "$cold_start_deadline" ]; then break; fi
               active=$(systemctl is-active seiltanzer 2>/dev/null || true)
               prestart_backup_bytes=$(find /opt/seiltanzer/data/backups/local \
                 -maxdepth 1 -type f -name '.*.tmp.sqlite3' -printf '%s\n' \

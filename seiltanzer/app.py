@@ -184,17 +184,20 @@ def _unified_operational_choice(engine, snapshot: dict, trade: dict,
     # Extended registration needs a non-executing baseline. The chosen action
     # is then the only manual command, even when the legacy base chose a close.
     operational_policy = "HOLD" if policy in EXTENDED_POLICIES else policy
+    hold_only = policy == "HOLD" and audit.get("reason") == "HOLD_ONLY_ADMITTED_ACTION"
+    selection_reason = ("другие действия не допущены" if hold_only
+                        else "единое ранжирование допустимых действий")
     manager["management_decision"] = {**previous, "policy": operational_policy,
         "authority": "UNIFIED_EDGE_ENSEMBLE", "arbiter_winner": "UNIFIED_EDGE_ENSEMBLE",
-        "arbiter_reason": "единое ранжирование допустимых действий",
+        "arbiter_reason": selection_reason,
         "automatic_execution_allowed": False}
     manager["recommendation"] = {**(manager.get("recommendation") or {}),
                                   "policy": operational_policy}
     manager["management_arbiter"] = {**(manager.get("management_arbiter") or {}),
         "winner": "UNIFIED_EDGE_ENSEMBLE", "effective_policy": policy,
-        "selection_mechanism": "unified_guarded_weighted_ranking",
-        "scores_determine_winner": True, "single_authority": True,
-        "reason": "единое ранжирование всех допустимых обычных и расширенных действий"}
+        "selection_mechanism": "only_admitted_hold" if hold_only else "unified_guarded_weighted_ranking",
+        "scores_determine_winner": not hold_only, "single_authority": True,
+        "reason": selection_reason}
     decision = _refresh_management_decision(engine, snapshot, trade)
     if decision.get("policy") == "HOLD" and policy == "HOLD":
         decision["decision_basis"] = audit.get("reason")
@@ -828,6 +831,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             max_workers=3, thread_name_prefix="live-market")
         metric_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='decision-metrics')
         source_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='decision-sources')
+        reference_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='family-reference')
 
         async def live_work(function):
             context = copy_context()
@@ -838,9 +842,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             context=copy_context()
             return await asyncio.get_running_loop().run_in_executor(metric_executor,context.run,function)
 
-        async def source_work(function):
-            context=copy_context()
-            return await asyncio.get_running_loop().run_in_executor(source_executor,context.run,function)
+        async def source_work(function, executor=source_executor):
+            context = copy_context()
+            return await asyncio.get_running_loop().run_in_executor(executor, context.run, function)
 
         last = {"price": 0.0, "proxy_price": 0.0, "intraday": 0.0, "vols": 0.0, "family_reference": 0.0,
                 "daily": 0.0, "chain": 0.0, "iv_surface": 0.0, "correlation": 0.0, "bybit": 0.0,
@@ -933,6 +937,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if name not in running and now - last[name] >= period:
                         last[name] = now
                         work = (source_work(fn) if name=='family_sources' else
+                                source_work(fn, reference_executor) if name=='family_reference' else
                                 metric_work(fn) if name=='decision_metrics' else
                                 live_work(fn) if name in {"price", "proxy_price"} else asyncio.to_thread(fn))
                         running[name] = asyncio.create_task(work)
@@ -985,6 +990,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 live_executor.shutdown(wait=True)
                 metric_executor.shutdown(wait=True)
                 source_executor.shutdown(wait=True)
+                reference_executor.shutdown(wait=True)
 
     async def passive_loop():
         from .background_disk_admission import passive_step
@@ -1535,14 +1541,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
             degraded = False
             provider_failure = None
+
+            def request_current_verdict():
+                data_unavailable = _unavailable_decision_inputs(snapshot, req_id)
+                if data_unavailable is not None:
+                    return data_unavailable
+                from .ai_snapshot_market_refresh import assert_live_review_compatible
+                assert_live_review_compatible(engine, snapshot)
+                return request_verdict(snapshot)
+
             try:
-                result = await trace.to_thread('provider', request_verdict, snapshot)
+                result = await trace.to_thread('provider', request_current_verdict)
+                if isinstance(result, JSONResponse):
+                    return result
                 if not isinstance(result, dict) or not isinstance(result.get("verdict"), str):
                     raise RuntimeError("provider_invalid_payload")
                 degraded = result.get("model") == "deterministic-policy-fallback"
                 provider_failure = result.get("provider_failure")
             except AIReviewWorkerBusy:
                 raise
+            except StaleDecisionError:
+                return JSONResponse(status_code=409, content=ai_error_body(
+                    "stale_decision", "Котировка изменилась до вызова ИИ. Запросите новый разбор.",
+                    req_id, retriable=True))
             except RuntimeError as exc:
                 provider_failure = normalize_provider_error(exc)
                 if str(exc) == "provider_invalid_payload":
@@ -1566,6 +1587,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 independent = (result.get('provider_failure_scope') == 'prose_only'
                                and isinstance(shadow, dict) and shadow.get('status') == 'ok')
                 if not independent:
+                    result.pop('provider_failure_scope', None)
                     result['llm_shadow_decision'] = unavailable_shadow(snapshot, provider_failure['code'])
                 # Freeze only normalized code-owned diagnostics, never raw
                 # provider bodies/credentials. A later audit must distinguish

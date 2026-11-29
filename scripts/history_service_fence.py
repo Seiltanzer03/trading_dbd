@@ -144,9 +144,15 @@ def core_bytes(value):
 
 
 def _retryable_sqlite(exc):
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
     code = getattr(exc, 'sqlite_errorcode', None)
-    return isinstance(exc, sqlite3.OperationalError) and isinstance(code, int) and (
-        code & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT))
+    if isinstance(code, int):
+        return code & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT)
+    # System Python 3.10 exposes only SQLite's fixed diagnostic text.
+    message = str(exc).lower()
+    return message in {'database is locked', 'database is busy', 'interrupted'} or message.startswith(
+        ('database table is locked', 'database schema is locked'))
 
 
 def check_start(database, application_root, *, guard=None, journal=None,json_epoch=None):

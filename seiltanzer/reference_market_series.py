@@ -89,8 +89,12 @@ def fetch_reference_series(code,*,limit=MAX_BARS,timeout=8.,captured_ts=None,
     started=clock()
     if number(started) is None or started<=0:raise ValueError('REFERENCE_REQUEST_CLOCK_INVALID')
     deadline=time.monotonic()+timeout;rows={};resolved=None;complete=False;size=0
+    # The small live five-minute lane must remain cheap under VPS memory
+    # pressure. Larger off-host history and minute-reference reads keep their
+    # own existing bound.
+    byte_limit = 256_000 if interval == '5m' and limit <= 120 else 4_000_000
     with connect_factory('wss://data.tradingview.com/socket.io/websocket',
-            origin='https://data.tradingview.com',open_timeout=timeout,close_timeout=1,max_size=4_000_000) as ws:
+            origin='https://data.tradingview.com',open_timeout=timeout,close_timeout=1,max_size=byte_limit) as ws:
         ws.recv(timeout=max(.1,deadline-time.monotonic()))
         commands=[('set_auth_token',[os.environ.get('TRADINGVIEW_AUTH_TOKEN','unauthorized_user_token')]),
             ('chart_create_session',[session,'']),
@@ -99,7 +103,7 @@ def fetch_reference_series(code,*,limit=MAX_BARS,timeout=8.,captured_ts=None,
         for method,params in commands:ws.send(_tv_frame(method,params))
         while time.monotonic()<deadline:
             raw=ws.recv(timeout=max(.1,deadline-time.monotonic()));size+=len(raw.encode() if isinstance(raw,str) else raw)
-            if size>4_000_000:raise ValueError('REFERENCE_BODY_BOUND')
+            if size>byte_limit:raise ValueError('REFERENCE_BODY_BOUND')
             for payload in _tv_payloads(raw):
                 if payload.startswith('~h~'):
                     ws.send(f'~m~{len(payload.encode())}~m~{payload}');continue

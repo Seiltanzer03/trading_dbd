@@ -257,3 +257,23 @@ def test_indicative_price_rejects_review_during_initial_snapshot_build(tmp_path,
         assert response.json()["error"]["code"] == "authoritative_price_unavailable"
     finally:
         engine.close()
+
+
+def test_chain_expiring_during_enrichment_never_calls_provider(tmp_path, monkeypatch):
+    from seiltanzer import active_management
+    app, client = _client(tmp_path, monkeypatch, lambda _: pytest.fail("provider called"))
+    snapshot = _snapshot()
+    snapshot["policy_manager"]["inputs"] = {"option_available": True, "chain_age_sec": 100}
+    monkeypatch.setattr(app_module, "build_snapshot", lambda _: snapshot)
+
+    def expire_source(out):
+        out["policy_manager"]["inputs"]["chain_age_sec"] = 1801
+
+    monkeypatch.setattr(active_management, "select_active_management", expire_source)
+    try:
+        response = client.post("/api/ai/verdict")
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "stale_decision_data"
+        assert not app.state.engine.journal.recent_ai_verdicts(1, limit=1)
+    finally:
+        app.state.engine.close()
