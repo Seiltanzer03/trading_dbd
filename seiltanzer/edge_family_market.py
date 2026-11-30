@@ -408,13 +408,15 @@ def aligned_related_features(record, cutoff):
     try:
         if simulated_evidence(record) or record.get('market_return_contract') != FEATURE_CONTRACT:
             return None
-        origin = number(record.get('market_return_origin_ts'))
-        if origin is None or origin % 300 or not 0 <= cutoff-origin < 900:
+        collected_origin = number(record.get('market_return_origin_ts'))
+        if collected_origin is None or collected_origin % 300 or not 0 <= cutoff-collected_origin < 900:
             return None
         rows = record.get('aligned_related_series')
         if not isinstance(rows, list) or len(rows) != 3:
             return None
-        series, proofs = {}, {}
+        required_closes = [collected_origin - 600, collected_origin - 300]
+        next_closes = [*required_closes, collected_origin]
+        series, receipts = {}, {}
         for item in rows:
             product = item.get('symbol')
             received = number(item.get('available_at'))
@@ -422,24 +424,28 @@ def aligned_related_features(record, cutoff):
             digest = item.get('body_sha256')
             if (product not in PRODUCTS.values() or product in series
                     or item.get('provider') != 'Coinbase Exchange' or item.get('quote_currency') != 'USD'
-                    or received is None or not origin-300 <= received <= cutoff
+                    or received is None or not collected_origin-300 <= received <= cutoff
                     or not isinstance(digest, str) or len(digest) != 64
                     or any(c not in '0123456789abcdef' for c in digest)
                     or not isinstance(item.get('source_id'), str) or not item['source_id']
-                    or not isinstance(closes, list) or len(closes) != 2
+                    or not isinstance(closes, list) or len(closes) not in (2, 3)
                     or any(not isinstance(row, list) or len(row) != 2 for row in closes)
-                    or [row[0] for row in closes] != [origin-600, origin-300]):
+                    or [row[0] for row in closes] not in (required_closes, next_closes)
+                    or closes[-1][0] > received):
                 return None
             series[product] = {row[0]: row[1] for row in closes}
-            proofs[product] = {'source_id': item['source_id'], 'body_sha256': digest,
+            receipts[product] = {'source_id': item['source_id'], 'body_sha256': digest,
                 'provider': item['provider'], 'symbol': product, 'quote_currency': 'USD',
-                'observed_ts': origin-300, 'received_ts': received,
-                'window_seconds': 300., 'lag_seconds': 300., 'forecast_origin_ts': origin}
+                'received_ts': received}
+        origin = collected_origin
+        if cutoff >= collected_origin + 300 and all(collected_origin in rows for rows in series.values()):
+            origin += 300
         values = intermarket_features(series, origin)
         if values is None:
             return None
-        return values, {name: proofs[product] for product in series
-            for name in [f'intermarket.COINBASE{product}.return_5m_aligned_lag5m']}
+        return values, {f'intermarket.COINBASE{product}.return_5m_aligned_lag5m': {
+            **receipt, 'observed_ts': origin-300, 'window_seconds': 300., 'lag_seconds': 300.,
+            'forecast_origin_ts': origin} for product, receipt in receipts.items()}
     except (ValueError, TypeError, KeyError, OverflowError):
         return None
 
