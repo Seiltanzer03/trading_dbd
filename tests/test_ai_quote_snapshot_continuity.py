@@ -267,3 +267,19 @@ def test_rebuild_on_reference_catchup_remembers_temporarily_missing_legacy_clock
     assert mat._event_reason() is None
     engine.market.intraday_source_authority['observed_ts']+=300
     assert mat._event_reason()=='COMPLETED_MARKET_BAR_CHANGED'
+
+
+def test_derived_metric_update_does_not_invalidate_current_frozen_review(tmp_path):
+    from types import SimpleNamespace
+    engine = FakeEngine()
+    engine.settings = SimpleNamespace(data_dir=str(tmp_path))
+    metrics_generation = [1]
+    engine.decision_metric_runtime = SimpleNamespace(
+        generation_marker=lambda: tuple(metrics_generation),
+        context_at=lambda *_args: None)
+    mat = AISnapshotMaterializer(engine, lambda _: snapshot())
+    mat._build_once()
+    metrics_generation.append(2)
+    assert mat.cached_build_snapshot(engine)['trade_id'] == 1
+    engine.market.chain['asof_ts'] = 99_998.
+    assert mat._event_reason() == 'NEW_OPTION_CHAIN'

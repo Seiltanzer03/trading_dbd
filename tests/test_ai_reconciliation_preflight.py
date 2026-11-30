@@ -68,7 +68,7 @@ def test_production_preflight_exposes_pending_before_retryable_warmup(
         engine.close()
 
 
-def test_explicit_non_execution_releases_preflight_without_bypassing_warmup(tmp_path, monkeypatch):
+def test_explicit_non_execution_releases_preflight_for_context_review(tmp_path, monkeypatch):
     app, client, materializer = _production_stack(tmp_path, monkeypatch)
     engine = app.state.engine
     try:
@@ -78,24 +78,49 @@ def test_explicit_non_execution_releases_preflight_without_bypassing_warmup(tmp_
             'trade_id': 1, 'decision_id': identity, 'executed': False})
         assert ack.status_code == 200
         assert ack.json()['position_state']['remaining_position_fraction'] == 1.
-        response = client.post('/api/ai/verdict')
-        assert response.status_code == 503
-        assert response.json()['error']['code'] == 'ai_snapshot_warming'
-        assert response.json()['error']['retriable'] is True
+        body = asyncio.run(_position_review(app))
+        assert body['decision_data']['mode'] == 'SNAPSHOT_UPDATING'
         assert materializer._wake.is_set()
     finally:
         engine.close()
 
 
-def test_clear_ledger_still_requires_ready_snapshot(tmp_path, monkeypatch):
-    app, client, materializer = _production_stack(tmp_path, monkeypatch)
+async def _position_review(app):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url='http://test') as client:
+        accepted = await client.post('/api/ai/verdict')
+        assert accepted.status_code == 202
+        job_url = accepted.json()['review_job']['poll_url']
+        response = accepted
+        deadline = time.monotonic() + 6.
+        while response.status_code == 202 and time.monotonic() < deadline:
+            await asyncio.sleep(.05)
+            response = await client.get(job_url)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+
+def test_clear_ledger_gets_position_review_while_full_snapshot_is_rebuilding(tmp_path, monkeypatch):
+    app, _, materializer = _production_stack(tmp_path, monkeypatch)
+    engine = app.state.engine
     try:
-        response = client.post('/api/ai/verdict')
-        assert response.status_code == 503
-        assert response.json()['error']['code'] == 'ai_snapshot_warming'
-        assert app.state.ai_review_jobs.task is None
+        materializer._invalidated_reason = 'EXPERT_PUBLICATION_CHANGED'
+        materializer._building = True
+        monkeypatch.setattr(engine, 'canonical_tick_payload', lambda **_: {
+            'instrument': 'NAS100', 'feeds': {'price': {
+                'value': 110., 'source': 'TradingView stream OANDA:NAS100USD',
+                'status': 'live', 'ts': time.time() - 1}}})
+        monkeypatch.delenv('OPENROUTER_API_KEY', raising=False)
+        before = engine.journal._conn.total_changes, engine.position._conn.total_changes
+        body = asyncio.run(_position_review(app))
+        assert body['mode'] == 'position_review'
+        assert body['decision_data']['reason'] == 'EXPERT_PUBLICATION_CHANGED'
+        assert 'Открытая часть +1.000 R' in body['verdict']
+        assert 'management_decision' not in body
+        assert 'unified_edge_ensemble' not in body
+        assert before == (engine.journal._conn.total_changes, engine.position._conn.total_changes)
     finally:
-        app.state.engine.close()
+        engine.close()
 
 
 def test_production_no_trade_keeps_existing_fast_error(tmp_path, monkeypatch):

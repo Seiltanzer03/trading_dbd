@@ -704,6 +704,8 @@ def install_ai_snapshot_materializer(app: Any) -> AISnapshotMaterializer:
         if reason:
             if reason != "NO_ACTIVE_TRADE":
                 materializer.request_refresh(reason)
+                if getattr(app.state, "ai_review_jobs", None) is not None:
+                    return None
             return _warming_response({**materializer.status(), "reason": reason})
         return None
 

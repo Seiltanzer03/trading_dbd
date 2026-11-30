@@ -8,6 +8,10 @@ from .position_state import StaleDecisionError
 from .unified_edge_ensemble import BASE, number, _manual_candidate_preflight
 
 
+class ReviewMarketUnavailable(StaleDecisionError):
+    """The same position can be reviewed without pricing a new action."""
+
+
 def _materialized(snapshot):
     return (snapshot.get('materialization') or {}).get('deterministic_snapshot') is True
 
@@ -34,7 +38,7 @@ def _live_copy(engine, snapshot):
             row[key] = quote[key]
     stamp = number(quote.get('ts') or quote.get('timestamp'))
     if stamp is None or not -5 <= out['captured_ts']-stamp <= 30:
-        raise StaleDecisionError('fresh provider timestamp unavailable')
+        raise ReviewMarketUnavailable('fresh provider timestamp unavailable')
     row['timestamp'] = stamp
     geometry = out['trade_geometry']
     for name, field in (('entry', 'entry'), ('original_stop', 'stop')):
@@ -48,13 +52,13 @@ def _live_copy(engine, snapshot):
     from .ai_report_semantics_guard import repair_snapshot_geometry, execution_barrier_reached
     repair_snapshot_geometry(out)
     if execution_barrier_reached(out) is not None:
-        raise StaleDecisionError('live execution barrier reached before comparison')
+        raise ReviewMarketUnavailable('live execution barrier reached before comparison')
     checked = deepcopy(out)
     checked_row = checked['policy_manager']['input_audit']['rows']['instrument_price']
     if checked_row.get('production_authority') is True:
         checked_row.pop('production_authority')
     if not _manual_candidate_preflight(checked):
-        raise StaleDecisionError('fresh authoritative live quote/geometry unavailable')
+        raise ReviewMarketUnavailable('fresh authoritative live quote/geometry unavailable')
     return out, tick
 
 
@@ -159,14 +163,14 @@ def assert_live_review_compatible(engine, snapshot, *, candidate=None, component
     original_r = number(geometry.get('current_r'))
     live_r = number(live['trade_geometry'].get('current_r'))
     if original_r is None or live_r is None or abs(live_r-original_r) >= .15-1e-9:
-        raise StaleDecisionError('live price moved beyond frozen comparison review range')
+        raise ReviewMarketUnavailable('live price moved beyond frozen comparison review range')
     for component in components or []:
         if (component.get('component_id') == 'quantitative_base'
                 or (number(component.get('effective_weight')) or 0.) <= 0):
             continue
         observed, maximum = number(component.get('observed_ts')), number(component.get('max_age_sec'))
         if observed is None or maximum is None or live['captured_ts'] >= observed+maximum:
-            raise StaleDecisionError('expert forecast expired before publication')
+            raise ReviewMarketUnavailable('expert forecast expired before publication')
     if candidate is not None and candidate.get('policy') not in BASE:
         from .ai_policy_base import PolicyInputs
         from .execution_simulator import ExecutionSpec

@@ -316,3 +316,30 @@ def test_stale_options_review_uses_fresh_quote_and_no_option_economics(tmp_path,
         assert before == (engine.journal._conn.total_changes, engine.position._conn.total_changes)
     finally:
         engine.close()
+
+
+def test_market_quote_expiry_during_repricing_returns_context_before_action_publication(tmp_path, monkeypatch):
+    from seiltanzer import ai_snapshot_market_refresh
+    app, client = _client(tmp_path, monkeypatch, lambda _: pytest.fail("action provider called"))
+    engine = app.state.engine
+
+    def expired(*_):
+        raise ai_snapshot_market_refresh.ReviewMarketUnavailable('fresh provider timestamp unavailable')
+
+    monkeypatch.setattr(ai_snapshot_market_refresh, 'refresh_frozen_comparison', expired)
+    monkeypatch.setattr(engine, 'canonical_tick_payload', lambda **_: {
+        'instrument': 'NAS100', 'feeds': {'price': {'value': 96., 'status': 'live',
+            'source': 'TradingView stream OANDA:NAS100USD', 'ts': time.time() - 200}}})
+    monkeypatch.delenv('OPENROUTER_API_KEY', raising=False)
+    monkeypatch.setattr(app_module, '_publish_unified_review',
+                        lambda *_args, **_kw: pytest.fail("invalid action published"))
+    try:
+        response = client.post('/api/ai/verdict')
+        assert response.status_code == 200
+        body = response.json()
+        assert body['decision_data']['mode'] == 'MARKET_CHANGED'
+        assert 'Последняя доступная цена 96.00' in body['verdict']
+        assert 'Открытая часть' not in body['verdict']
+        assert 'management_decision' not in body
+    finally:
+        engine.close()
