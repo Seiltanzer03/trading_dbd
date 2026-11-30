@@ -561,6 +561,14 @@ def verify_ai_verdict() -> None:
         assert isinstance(body, dict), body
         assert isinstance(body.get("ok"), bool), body
         if body["ok"]:
+            if body.get("mode") == "position_review":
+                assert body.get("decision_data", {}).get("mode") in {
+                    "STALE_DATA", "INPUTS_UNAVAILABLE", "PRICE_UNAVAILABLE"}, body
+                assert "ПОЗИЦИЯ" in body["verdict"] and "КОТИРОВКА И РИСК" in body["verdict"]
+                assert not any(key in body for key in ("management_decision", "selected_management_action",
+                                                       "unified_edge_ensemble", "llm_shadow_decision")), body
+                print("AI_VERDICT_POSITION_REVIEW PASS decision_published=False")
+                return
             assert body.get("mode") in {"llm", "deterministic_fallback"}, body
             assert isinstance(body.get("verdict"), str) and body["verdict"], body
             verify_management_calculation_audit(body)

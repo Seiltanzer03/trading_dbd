@@ -216,11 +216,8 @@ def test_total_provider_failure_cannot_carry_an_available_shadow(tmp_path, monke
         app.state.engine.close()
 
 
-@pytest.mark.parametrize("mode,code", [
-    ("STALE_DATA", "stale_decision_data"),
-    ("INPUTS_UNAVAILABLE", "decision_inputs_unavailable"),
-])
-def test_insufficient_live_inputs_stop_before_provider_and_journal(tmp_path, monkeypatch, mode, code):
+@pytest.mark.parametrize("mode", ["STALE_DATA", "INPUTS_UNAVAILABLE"])
+def test_insufficient_live_inputs_return_current_position_review(tmp_path, monkeypatch, mode):
     app, client = _client(tmp_path, monkeypatch, lambda _: pytest.fail("provider called"))
     snapshot = _snapshot()
     if mode == "STALE_DATA":
@@ -232,15 +229,18 @@ def test_insufficient_live_inputs_stop_before_provider_and_journal(tmp_path, mon
                         lambda *_args: pytest.fail("new review was recorded"))
     try:
         response = client.post("/api/ai/verdict")
-        assert response.status_code == 503
-        assert response.json()["error"]["code"] == code
-        assert response.json()["decision_data"]["mode"] == mode
-        assert "management_decision" not in response.json()
+        assert response.status_code == 200
+        body = response.json()
+        assert body["mode"] == "position_review"
+        assert body["decision_data"]["mode"] == mode
+        assert "Остаток от первоначального объёма 100%" in body["verdict"]
+        assert "management_decision" not in body
+        assert "unified_edge_ensemble" not in body
     finally:
         app.state.engine.close()
 
 
-def test_indicative_price_rejects_review_during_initial_snapshot_build(tmp_path, monkeypatch):
+def test_indicative_price_returns_position_review_during_initial_snapshot_build(tmp_path, monkeypatch):
     from seiltanzer.ai_snapshot_materializer import install_ai_snapshot_materializer
     app, client = _client(tmp_path, monkeypatch, lambda _: pytest.fail("provider called"))
     engine = app.state.engine
@@ -253,8 +253,11 @@ def test_indicative_price_rejects_review_during_initial_snapshot_build(tmp_path,
         assert materializer.status()["ready"] is False
         assert materializer.status()["decision_input_blocker"] == "AUTHORITATIVE_PRICE_UNAVAILABLE"
         response = client.post("/api/ai/verdict")
-        assert response.status_code == 503
-        assert response.json()["error"]["code"] == "authoritative_price_unavailable"
+        assert response.status_code == 200
+        body = response.json()
+        assert body["decision_data"]["mode"] == "PRICE_UNAVAILABLE"
+        assert "Последняя доступная цена 110.00" in body["verdict"]
+        assert "Открытая часть" not in body["verdict"]
     finally:
         engine.close()
 
@@ -272,8 +275,44 @@ def test_chain_expiring_during_enrichment_never_calls_provider(tmp_path, monkeyp
     monkeypatch.setattr(active_management, "select_active_management", expire_source)
     try:
         response = client.post("/api/ai/verdict")
-        assert response.status_code == 503
-        assert response.json()["error"]["code"] == "stale_decision_data"
+        assert response.status_code == 200
+        assert response.json()["decision_data"]["mode"] == "STALE_DATA"
+        assert response.json()["analysis_source"] == "server"
         assert not app.state.engine.journal.recent_ai_verdicts(1, limit=1)
     finally:
         app.state.engine.close()
+
+
+def test_stale_options_review_uses_fresh_quote_and_no_option_economics(tmp_path, monkeypatch):
+    from seiltanzer import ai_context_review
+    app, client = _client(tmp_path, monkeypatch, lambda _: pytest.fail("action provider called"))
+    engine = app.state.engine
+    trade = engine.journal.active_trade()
+    engine.position.record_manual_fill(trade, request_id='partial', close_fraction_current=.1,
+                                      execution_price=96.5, execution_r=-.35)
+    monkeypatch.setattr(engine, 'canonical_tick_payload', lambda **_: {
+        'instrument': 'NAS100',
+        'feeds': {'price': {'source': 'TradingView stream OANDA:NAS100USD',
+                            'value': 95., 'status': 'live', 'ts': time.time() - 1}},
+        'market': {'expected_final_r': 7777}, 'cone': {'sigma_R': 8888}})
+    snapshot = _snapshot()
+    snapshot['policy_manager']['inputs'] = {'option_available': True, 'chain_age_sec': 11225}
+    snapshot['policy_manager']['policies'] = {'CLOSE_10': {'expected_final_r': 9999}}
+    monkeypatch.setattr(app_module, 'build_snapshot', lambda _: snapshot)
+    monkeypatch.setattr(ai_context_review, '_explain', lambda notes: (
+        'Близость стопа важна для оценки оставшейся позиции.', 'test-context-llm'))
+    before = engine.journal._conn.total_changes, engine.position._conn.total_changes
+    try:
+        response = client.post('/api/ai/verdict')
+        assert response.status_code == 200
+        body = response.json()
+        report = body['verdict']
+        assert body['analysis_source'] == 'llm_explanation'
+        assert 'по котировке -0.485 R' in report
+        assert 'Остаток от первоначального объёма 90%' in report
+        assert 'Зафиксировано по журналу -0.035 R' in report
+        assert all(value not in report for value in ['7777', '8888', '9999'])
+        assert not any(field in body for field in ('management_decision', 'llm_shadow_decision'))
+        assert before == (engine.journal._conn.total_changes, engine.position._conn.total_changes)
+    finally:
+        engine.close()

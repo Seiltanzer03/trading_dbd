@@ -43,7 +43,7 @@ def _negative_body():
     "unavailable", "missing_available", "no_data", "missing_current",
     "nonfinite_current", "untrusted", "proxy_source", "null_price_row",
 ])
-def test_unavailable_declared_quote_rejects_before_any_mutation_or_enrichment(
+def test_unavailable_declared_quote_reviews_position_without_mutation_or_enrichment(
         tmp_path, monkeypatch, variant):
     seen = []
 
@@ -72,26 +72,22 @@ def test_unavailable_declared_quote_rejects_before_any_mutation_or_enrichment(
         frozen["policy_manager"]["input_audit"]["rows"]["instrument_price"] = None
     monkeypatch.setattr(app_module, "build_snapshot", lambda _engine: deepcopy(frozen))
     monkeypatch.setattr(app.state.engine.position, "sync_be", forbidden)
+    monkeypatch.setattr(app.state.engine, "canonical_tick_payload", lambda **_: {
+        "instrument": "NAS100", "feeds": {"price": {"status": "no_data"}}})
     monkeypatch.setattr(app_module, "_refresh_management_decision", forbidden)
     monkeypatch.setattr(app_module, "_attach_family_source_bundle", forbidden)
     monkeypatch.setattr(app_module, "_publish_unified_review", forbidden)
     monkeypatch.setattr(app_module, "render_policy_report", forbidden)
     monkeypatch.setattr(app.state.engine.journal, "record_ai_verdict", forbidden)
     try:
-        for _ in range(2):
-            response = client.post("/api/ai/verdict")
-            assert response.status_code == 503
-            body = response.json()
-            assert set(body) == {"ok", "api_version", "error"}
-            assert body["ok"] is False
-            assert body["api_version"] == AI_API_VERSION
-            assert set(body["error"]) == {"code", "message", "request_id", "retriable"}
-            assert body["error"]["code"] == "authoritative_price_unavailable"
-            assert body["error"]["retriable"] is True
-            assert body["error"]["request_id"].startswith("ai-")
-            assert isinstance(body["error"]["message"], str) and body["error"]["message"]
-        # The second response remains the same 503: failed preflight did not
-        # consume ai_last_call and become the 15-second rate-limit response.
+        response = client.post("/api/ai/verdict")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["ok"] is True and body["api_version"] == AI_API_VERSION
+        assert body["mode"] == "position_review"
+        assert body["decision_data"]["reason"] == "AUTHORITATIVE_PRICE_UNAVAILABLE"
+        assert "management_decision" not in body
+        assert "llm_shadow_decision" not in body
         assert seen == []
     finally:
         app.state.engine.close()

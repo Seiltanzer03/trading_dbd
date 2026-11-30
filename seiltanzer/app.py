@@ -335,22 +335,14 @@ def _publish_unified_review(engine, snapshot: dict, result: dict, review_id: str
     return decision
 
 
-def _unavailable_decision_inputs(snapshot, request_id):
+def _decision_input_block(snapshot):
     from .management_contract import stale_option_decision_data
     block = stale_option_decision_data(snapshot)
     if block:
-        code = 'stale_decision_data'
-        message = 'Опционная цепочка устарела. Нового решения нет. Можно открыть сохранённый разбор.'
-    elif snapshot.get('decision_input_blocker') == 'CURRENT_REFERENCE_MODEL_INPUTS_PENDING':
-        code = 'decision_inputs_unavailable'
-        message = 'Нет актуальных закрытых свечей для обученных моделей. Нового решения нет.'
-        block = {'mode': 'INPUTS_UNAVAILABLE', 'reason': snapshot['decision_input_blocker']}
-    else:
-        return None
-    return JSONResponse(status_code=503, content={
-        **ai_error_body(code, message, request_id, retriable=True),
-        'decision_data': block,
-    }, headers={'Cache-Control': 'no-store'})
+        return block
+    if snapshot.get('decision_input_blocker') == 'CURRENT_REFERENCE_MODEL_INPUTS_PENDING':
+        return {'mode': 'INPUTS_UNAVAILABLE', 'reason': snapshot['decision_input_blocker']}
+    return None
 
 
 def _attach_family_source_bundle(engine, snapshot: dict) -> None:
@@ -1398,6 +1390,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     req_id, retriable=True),
             )
         async with ai_lock:
+            async def review_position(block, *, allow_provider=True):
+                nonlocal ai_last_call
+                from .ai_context_review import context_review
+                ai_last_call = time.monotonic()
+                body = await trace.to_thread(
+                    'position_review', context_review, engine, active, block, req_id,
+                    allow_provider=allow_provider)
+                from .ai_review_jobs import bind_delivery_guard
+
+                def ensure_same_trade():
+                    current = engine.journal.active_trade()
+                    if not current or current['id'] != active['id']:
+                        raise StaleDecisionError('Открытая сделка изменилась во время разбора')
+
+                ensure_same_trade()
+                bind_delivery_guard(ensure_same_trade)
+                return JSONResponse(content=body, headers={'Cache-Control': 'no-store'})
+
+            materializer = getattr(app.state, 'ai_snapshot_materializer', None)
+            if active and materializer is not None and materializer._indicative_price_only():
+                return await review_position({'mode': 'PRICE_UNAVAILABLE',
+                                              'reason': 'AUTHORITATIVE_PRICE_UNAVAILABLE'})
             try:
                 with trace.span('cached_snapshot'):
                     snapshot = build_snapshot(engine)
@@ -1427,13 +1441,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 from .ai_report_semantics_guard import authoritative_current_price_available
                 if (not isinstance(price_rows["instrument_price"], dict)
                         or not authoritative_current_price_available(snapshot)):
-                    return JSONResponse(
-                        status_code=503,
-                        content=ai_error_body(
-                            "authoritative_price_unavailable",
-                            "Авторитетная текущая цена инструмента недоступна",
-                            req_id, retriable=True),
-                    )
+                    return await review_position({'mode': 'PRICE_UNAVAILABLE',
+                                                  'reason': 'AUTHORITATIVE_PRICE_UNAVAILABLE'})
             from .ai_report_semantics_guard import execution_barrier_reached
             barrier = execution_barrier_reached(snapshot)
             if barrier is not None:
@@ -1447,9 +1456,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "execution_barrier": barrier,
                     },
                 )
-            data_unavailable = _unavailable_decision_inputs(snapshot, req_id)
-            if data_unavailable is not None:
-                return data_unavailable
+            block = _decision_input_block(snapshot)
+            if block is not None:
+                return await review_position(block)
             ai_last_call = time.monotonic()
             trade_id = int(snapshot["trade_id"])
             # Finalize the economic state at the API boundary. Policy analysis
@@ -1487,9 +1496,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             from .ai_snapshot_market_refresh import refresh_frozen_comparison
             try:
                 snapshot = await trace.to_thread('market_refresh', refresh_frozen_comparison, engine, snapshot)
-                data_unavailable = _unavailable_decision_inputs(snapshot, req_id)
-                if data_unavailable is not None:
-                    return data_unavailable
+                block = _decision_input_block(snapshot)
+                if block is not None:
+                    return await review_position(block)
             except StaleDecisionError as exc:
                 materializer = getattr(app.state, 'ai_snapshot_materializer', None)
                 if materializer is not None:
@@ -1543,9 +1552,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             provider_failure = None
 
             def request_current_verdict():
-                data_unavailable = _unavailable_decision_inputs(snapshot, req_id)
-                if data_unavailable is not None:
-                    return data_unavailable
+                if _decision_input_block(snapshot):
+                    raise StaleDecisionError('Опционная цепочка устарела до вызова ИИ')
                 from .ai_snapshot_market_refresh import assert_live_review_compatible
                 from .ai_review_jobs import provider_admission_scope
 
@@ -1558,8 +1566,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
             try:
                 result = await trace.to_thread('provider', request_current_verdict)
-                if isinstance(result, JSONResponse):
-                    return result
                 if not isinstance(result, dict) or not isinstance(result.get("verdict"), str):
                     raise RuntimeError("provider_invalid_payload")
                 degraded = result.get("model") == "deterministic-policy-fallback"
@@ -1567,9 +1573,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except AIReviewWorkerBusy:
                 raise
             except StaleDecisionError:
-                data_unavailable = _unavailable_decision_inputs(snapshot, req_id)
-                if data_unavailable is not None:
-                    return data_unavailable
+                block = _decision_input_block(snapshot)
+                if block is not None:
+                    return await review_position(block, allow_provider=False)
                 return JSONResponse(status_code=409, content=ai_error_body(
                     "stale_decision", "Котировка изменилась до вызова ИИ. Запросите новый разбор.",
                     req_id, retriable=True))
@@ -1627,6 +1633,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return reconciliation_response(exc.context, req_id)
             except StaleDecisionError as exc:
                 trace.error("stale_decision", exc)
+                block = _decision_input_block(snapshot)
+                if block is not None:
+                    return await review_position(block, allow_provider=False)
                 materializer = getattr(app.state, 'ai_snapshot_materializer', None)
                 if materializer is not None:
                     materializer.request_refresh('LIVE_COMPARISON_CHANGED')

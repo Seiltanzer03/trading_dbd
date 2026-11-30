@@ -206,7 +206,13 @@ class PositionLedger:
 
     def state(self, trade: dict) -> dict:
         self.ensure_trade(trade)
+        return self.read_state(trade)
+
+    def read_state(self, trade: dict) -> dict:
+        """Read existing position facts without initializing the ledger."""
         rows = self.events(int(trade["id"]))
+        if not rows:
+            return {}
         latest = rows[-1]
         remaining = float(latest["fraction_after"])
         realised = sum(
