@@ -1232,6 +1232,10 @@ $('#btn-ai-verdict').addEventListener('click', async () => {
     const warning = aiProviderWarning(body);
     out.textContent = warning + (typeof body.verdict === 'string' ? body.verdict
       : 'Текст отсутствует; структурированный план показан ниже.');
+    if (body.mode === 'position_review') {
+      await refreshArmed();
+      return;
+    }
     mountEdgeManagement($("#ai-edge-management"), body.edge_management);
     mountManagementDecision(
       $("#ai-management-execution"), body.management_decision, apiPost,

@@ -699,10 +699,7 @@ def install_ai_snapshot_materializer(app: Any) -> AISnapshotMaterializer:
             from .ai_api import reconciliation_response
             return reconciliation_response(unresolved, request_id)
         if trade is not None and materializer._indicative_price_only():
-            from .ai_api import error_body
-            return JSONResponse(status_code=503, content=error_body(
-                'authoritative_price_unavailable',
-                'Авторитетная текущая цена инструмента недоступна', request_id, retriable=True))
+            return None
         reason = materializer._event_reason()
         if reason:
             if reason != "NO_ACTIVE_TRADE":
