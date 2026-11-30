@@ -216,7 +216,9 @@ def wait_for_ai_snapshot_ready() -> dict:
     assert float(status.get("failure_backoff_sec") or 0.0) >= 5.0, status
 
     if status.get("current_trade_id") is not None:
-        deadline = time.monotonic() + AI_MATERIALIZER_WAIT_SEC
+        # Prefer a full decision when an existing build is nearly finished.
+        # The HTTP review still has to work while a slower build continues.
+        deadline = time.monotonic() + 10.0
         while (not status.get("ready")
                and status.get("decision_input_blocker") != "AUTHORITATIVE_PRICE_UNAVAILABLE"
                and time.monotonic() < deadline):
@@ -227,9 +229,6 @@ def wait_for_ai_snapshot_ready() -> dict:
             )
             time.sleep(2.0)
             status = assert_route("/api/ai/snapshot/status")
-        if status.get("decision_input_blocker") != "AUTHORITATIVE_PRICE_UNAVAILABLE":
-            assert status.get("ready") is True, status
-            assert status.get("building") is not True, status
     return status
 
 
@@ -563,7 +562,8 @@ def verify_ai_verdict() -> None:
         if body["ok"]:
             if body.get("mode") == "position_review":
                 assert body.get("decision_data", {}).get("mode") in {
-                    "STALE_DATA", "INPUTS_UNAVAILABLE", "PRICE_UNAVAILABLE"}, body
+                    "STALE_DATA", "INPUTS_UNAVAILABLE", "PRICE_UNAVAILABLE",
+                    "SNAPSHOT_UPDATING", "MARKET_CHANGED"}, body
                 assert "ПОЗИЦИЯ" in body["verdict"] and "КОТИРОВКА И РИСК" in body["verdict"]
                 assert not any(key in body for key in ("management_decision", "selected_management_action",
                                                        "unified_edge_ensemble", "llm_shadow_decision")), body

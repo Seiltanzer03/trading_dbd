@@ -159,9 +159,8 @@ def publication_marker(engine):
             result.append((name, None))
     lifecycle=getattr(getattr(engine,'short_horizon',None),'_llm_edge_decision_marker',None)
     result.append(('historical_llm',lifecycle))
-    runtime=getattr(engine,'decision_metric_runtime',None)
-    if runtime is not None:
-        result.append(('decision_metrics',runtime.generation_marker()))
+    # Derived metrics are pinned to the frozen capture. Their source candles
+    # and option chain already have independent materializer triggers.
     return tuple(result)
 
 

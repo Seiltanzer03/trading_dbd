@@ -319,14 +319,6 @@ class DecisionMetricRuntime:
                     'OPTION_HISTORY_READ_BUSY','OPTION_HISTORY_READ_DEADLINE'}
                 or status.get('option_history_reason') in {'OPTION_HISTORY_READ_BUSY','OPTION_HISTORY_READ_DEADLINE'} else 30.)
 
-    def generation_marker(self):
-        if not self._contexts:return None
-        context=self._contexts[0]
-        source=(context.get('price_volatility') or {}).get('quality') or {}
-        options=(context.get('option_static') or {}).get('quality') or {}
-        stamp=_number(source.get('source_ts'))
-        return (context.get('instrument'),None if stamp is None else int(stamp//300),options.get('source_ts'))
-
     def context_at(self,code,cutoff):
         if cutoff is None:return None
         return next((row for row in self._contexts if row.get('instrument')==code

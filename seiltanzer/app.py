@@ -1369,6 +1369,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def _ai_verdict_impl(trace, engine):
         nonlocal ai_last_call
         from .ai_review_worker import AIReviewWorkerBusy
+        from .ai_snapshot_market_refresh import ReviewMarketUnavailable
         req_id = trace.request_id
         from .ai_review_worker import review_executor
         active = engine.journal.active_trade()
@@ -1393,6 +1394,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             async def review_position(block, *, allow_provider=True):
                 nonlocal ai_last_call
                 from .ai_context_review import context_review
+                if active is None:
+                    return JSONResponse(status_code=409, content=ai_error_body(
+                        'stale_decision', 'Активная сделка изменилась во время разбора',
+                        req_id, retriable=True))
                 ai_last_call = time.monotonic()
                 body = await trace.to_thread(
                     'position_review', context_review, engine, active, block, req_id,
@@ -1404,7 +1409,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if not current or current['id'] != active['id']:
                         raise StaleDecisionError('Открытая сделка изменилась во время разбора')
 
-                ensure_same_trade()
+                try:
+                    ensure_same_trade()
+                except StaleDecisionError as exc:
+                    return JSONResponse(status_code=409, content=ai_error_body(
+                        'stale_decision', str(exc), req_id, retriable=True))
                 bind_delivery_guard(ensure_same_trade)
                 return JSONResponse(content=body, headers={'Cache-Control': 'no-store'})
 
@@ -1418,14 +1427,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except Exception as exc:
                 from .ai_snapshot_materializer import SnapshotNotReady, _warming_response
                 if isinstance(exc, SnapshotNotReady):
-                    return _warming_response(exc.status)
-                trace.error("snapshot_error", exc)
-                return JSONResponse(
-                    status_code=500,
-                    content=ai_error_body(
-                        "snapshot_error", "Не удалось зафиксировать снимок сделки",
-                        req_id, retriable=False),
-                )
+                    if (getattr(app.state, 'ai_review_jobs', None) is None
+                            or active is None or exc.status.get('reason') == 'ENGINE_MISMATCH'):
+                        return _warming_response(exc.status)
+                    # A completed generation can arrive while the job is being
+                    # picked up. Try it once after a short grace period.
+                    await asyncio.sleep(2.)
+                    try:
+                        snapshot = build_snapshot(engine)
+                    except SnapshotNotReady as pending:
+                        return await review_position({'mode': 'SNAPSHOT_UPDATING',
+                            'reason': pending.status.get('reason') or 'SNAPSHOT_WARMING'})
+                else:
+                    trace.error("snapshot_error", exc)
+                    return JSONResponse(
+                        status_code=500,
+                        content=ai_error_body(
+                            "snapshot_error", "Не удалось зафиксировать снимок сделки",
+                            req_id, retriable=False),
+                    )
             if snapshot.get("trade_id") is None:
                 return JSONResponse(
                     status_code=400,
@@ -1503,6 +1523,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 materializer = getattr(app.state, 'ai_snapshot_materializer', None)
                 if materializer is not None:
                     materializer.request_refresh('LIVE_COMPARISON_CHANGED')
+                if isinstance(exc, ReviewMarketUnavailable):
+                    return await review_position({'mode': 'MARKET_CHANGED',
+                                                  'reason': 'LIVE_COMPARISON_CHANGED'})
                 return JSONResponse(status_code=409, content=ai_error_body(
                     'stale_decision', str(exc), req_id, retriable=True))
             await trace.to_thread('family_bundle', _attach_family_source_bundle, engine, snapshot)
@@ -1572,10 +1595,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 provider_failure = result.get("provider_failure")
             except AIReviewWorkerBusy:
                 raise
-            except StaleDecisionError:
+            except StaleDecisionError as exc:
                 block = _decision_input_block(snapshot)
                 if block is not None:
                     return await review_position(block, allow_provider=False)
+                if isinstance(exc, ReviewMarketUnavailable):
+                    return await review_position({'mode': 'MARKET_CHANGED',
+                        'reason': 'LIVE_COMPARISON_CHANGED'}, allow_provider=False)
                 return JSONResponse(status_code=409, content=ai_error_body(
                     "stale_decision", "Котировка изменилась до вызова ИИ. Запросите новый разбор.",
                     req_id, retriable=True))
@@ -1639,6 +1665,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 materializer = getattr(app.state, 'ai_snapshot_materializer', None)
                 if materializer is not None:
                     materializer.request_refresh('LIVE_COMPARISON_CHANGED')
+                if isinstance(exc, ReviewMarketUnavailable):
+                    return await review_position({'mode': 'MARKET_CHANGED',
+                        'reason': 'LIVE_COMPARISON_CHANGED'}, allow_provider=False)
                 return JSONResponse(
                     status_code=409,
                     content=ai_error_body(
