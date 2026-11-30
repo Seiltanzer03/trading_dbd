@@ -79,16 +79,17 @@ def test_history_api_reads_saved_management_without_quote_or_provider(tmp_path, 
         monkeypatch.setattr(app_module, 'build_snapshot', forbidden)
         monkeypatch.setattr(app_module, 'request_verdict', forbidden)
         monkeypatch.setattr(app_module, '_publish_unified_review', forbidden)
-        with TestClient(app) as client:
-            plain = client.get('/api/ai/history').json()
-            assert 'management_archive' not in plain['items'][0]
-            response = client.get('/api/ai/history?include_management=true')
-            assert response.status_code == 200
-            body = response.json()
-            assert body['trade_id'] == trade['id']
-            assert body['items'][0]['verdict'] == 'same saved report'
-            assert body['items'][0]['management_archive']['decision']['policy'] == 'HOLD'
-            assert engine.journal._conn.total_changes == before
+        # Test the HTTP reads without starting independent market journal writers.
+        client = TestClient(app)
+        plain = client.get('/api/ai/history').json()
+        assert 'management_archive' not in plain['items'][0]
+        response = client.get('/api/ai/history?include_management=true')
+        assert response.status_code == 200
+        body = response.json()
+        assert body['trade_id'] == trade['id']
+        assert body['items'][0]['verdict'] == 'same saved report'
+        assert body['items'][0]['management_archive']['decision']['policy'] == 'HOLD'
+        assert engine.journal._conn.total_changes == before
     finally:
         engine.close()
 
