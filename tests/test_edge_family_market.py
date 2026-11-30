@@ -291,7 +291,20 @@ def test_collector_materializes_aligned_related_returns_with_receipt_proof():
     report = build_bundle(instruments=['NAS100'], fetch=fetch, clock=lambda: timestamp)
     record = report['instruments']['NAS100']['edge_family_sources']['intermarket'][0]
     assert record.get('market_return_contract') == market().FEATURE_CONTRACT
-    assert market().aligned_related_features(record, timestamp) is not None
+    at_capture, capture_proof = market().aligned_related_features(record, timestamp)
+    assert all(proof['forecast_origin_ts'] == timestamp for proof in capture_proof.values())
+    assert market().aligned_related_features(record, timestamp + 299)[0] == at_capture
+
+    next_origin = timestamp + 300
+    after_rollover, rollover_proof = market().aligned_related_features(record, next_origin)
+    series = {row['symbol']: dict(row['closes']) for row in record['aligned_related_series']}
+    assert after_rollover == pytest.approx(market().intermarket_features(series, next_origin))
+    assert after_rollover != at_capture
+    assert all(proof['forecast_origin_ts'] == next_origin and proof['observed_ts'] == timestamp
+               and proof['received_ts'] == timestamp for proof in rollover_proof.values())
+
+    record['aligned_related_series'][0]['closes'].pop()
+    assert market().aligned_related_features(record, next_origin) == (at_capture, capture_proof)
 
 
 def test_actual_family_weight_and_ablation_are_exposed_without_changing_economics(tmp_path, monkeypatch):

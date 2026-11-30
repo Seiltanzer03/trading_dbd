@@ -667,13 +667,18 @@ def build_bundle(*, instruments=DEFAULT_INSTRUMENTS, fetch: Callable = fetch_pub
                 if len(closes) == 3 and all(origin-600 in values and origin-300 in values
                                            for values in closes.values()):
                     from .edge_family_market import FEATURE_CONTRACT as MARKET_FEATURE_CONTRACT
+                    close_times = [origin-600, origin-300]
+                    # The next forecast window is already observable when all
+                    # three candles ending at this boundary have been received.
+                    if origin in common:
+                        close_times.append(origin)
                     record.update(market_return_contract=MARKET_FEATURE_CONTRACT,
                         market_return_origin_ts=origin,
                         aligned_related_series=[{'provider': 'Coinbase Exchange', 'symbol': CRYPTO[leader],
                             'quote_currency': 'USD', 'source_id': raw[f'coinbase:{leader}:candles']['source_id'],
                             'body_sha256': raw[f'coinbase:{leader}:candles']['body_sha256'],
                             'available_at': raw[f'coinbase:{leader}:candles']['received_ts'],
-                            'closes': [[origin-600, values[origin-600]], [origin-300, values[origin-300]]]}
+                            'closes': [[stamp, values[stamp]] for stamp in close_times]}
                             for leader, values in closes.items()])
                 output[code]["edge_family_sources"]["intermarket"].append(record)
     for code, contract in COT_MARKETS.items():
