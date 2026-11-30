@@ -1,0 +1,83 @@
+name: Restore official macro inputs for 0095e4b
+
+on:
+  push:
+    branches: [ops/restore-official-macro-20261130]
+    paths: [.github/workflows/restore-official-macro-20261130.yml]
+
+permissions:
+  contents: read
+  statuses: read
+
+jobs:
+  restore:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    concurrency:
+      group: production-seiltanzer
+      cancel-in-progress: false
+    env:
+      EXPECTED_SHA: 0095e4b2d32c219cbd81e579e331369e5395298a
+      ACCEPTANCE_RUN_ID: ${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Verify the installed release's source is green main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/require_current_main.sh
+          curl -fsS --max-time 10 -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/commits/$EXPECTED_SHA/status" \
+            | python -c 'import json,sys; assert any(s["context"] == "ci/full-webkit" and s["state"] == "success" for s in json.load(sys.stdin)["statuses"])'
+      - name: Build the exact-SHA bundle using the standard official parser
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --quiet -e '.[research]'
+          python scripts/build_offhost_macro_bundle.py \
+            --expected-sha "$EXPECTED_SHA" \
+            --acceptance-run-id "$ACCEPTANCE_RUN_ID" \
+            --output "official-macro-${ACCEPTANCE_RUN_ID}.json"
+      - name: Transfer the verified official macro bundle
+        uses: appleboy/scp-action@v1
+        with:
+          host: 94.241.171.182
+          username: root
+          password: ${{ secrets.SSH_PASSWORD }}
+          port: 22
+          source: official-macro-${{ github.run_id }}.json
+          target: /tmp
+      - name: Install and verify official macro input on the active release
+        uses: appleboy/ssh-action@v1
+        env:
+          EXPECTED_SHA: ${{ env.EXPECTED_SHA }}
+          ACCEPTANCE_RUN_ID: ${{ env.ACCEPTANCE_RUN_ID }}
+        with:
+          host: 94.241.171.182
+          username: root
+          password: ${{ secrets.SSH_PASSWORD }}
+          port: 22
+          command_timeout: 5m
+          envs: EXPECTED_SHA,ACCEPTANCE_RUN_ID
+          script: |
+            set -euo pipefail
+            cd /opt/seiltanzer
+            test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+            systemctl is-active --quiet seiltanzer
+            case "$ACCEPTANCE_RUN_ID" in
+              ''|*[!0-9]*) exit 1 ;;
+            esac
+            bundle="/tmp/official-macro-${ACCEPTANCE_RUN_ID}.json"
+            trap 'rm -f -- "$bundle"' EXIT
+            .venv/bin/python scripts/install_offhost_macro_bundle.py \
+              --input "$bundle" \
+              --destination data/research/official_macro_offhost_latest.json \
+              --expected-sha "$EXPECTED_SHA" \
+              --acceptance-run-id "$ACCEPTANCE_RUN_ID"
+            .venv/bin/python -B -c 'from scripts.production_functional_smoke import verify_macro_runtime; verify_macro_runtime()'
