@@ -1,0 +1,69 @@
+name: Direct verified Yandex backup
+on:
+  push:
+    branches: [ops/direct-yandex-backup-20261203]
+    paths: [.github/workflows/direct-yandex-backup.yml]
+permissions:
+  contents: read
+concurrency:
+  group: ede-v13-heavy-research
+  cancel-in-progress: false
+jobs:
+  backup:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    env:
+      EXPECTED_SHA: 1c0abe65c5d536e7d6dad7bd8126edab4509e62a
+      RUN_ID: ${{ github.run_id }}
+      OUTPUT_DB: ${{ runner.temp }}/offhost-backup/replica.sqlite3
+      BUCKET: trading-dbd-backups-2026
+    steps:
+      - name: Make space on the disposable runner only
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          sudo docker image prune -af
+          df -h "$RUNNER_TEMP"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install paramiko boto3 -e '.[research]'
+      - name: Restore seed on runner and replicate the current live database
+        env:
+          SSH_PASSWORD: ${{ secrets.SSH_PASSWORD }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.YC_STORAGE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.YC_STORAGE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ru-central1
+          AWS_EC2_METADATA_DISABLED: 'true'
+        run: |
+          set -euo pipefail
+          python scripts/production_ede_offload.py live-preflight \
+            --password "$SSH_PASSWORD" --expected-sha "$EXPECTED_SHA" --output-db "$OUTPUT_DB"
+          python scripts/restore_verified_snapshot.py --live-seed --bucket "$BUCKET" \
+            --destination "$OUTPUT_DB" --result "$OUTPUT_DB.seed.json"
+          python scripts/production_ede_offload.py live-snapshot --password "$SSH_PASSWORD" \
+            --expected-sha "$EXPECTED_SHA" --acceptance-run-id "$RUN_ID" --run-id "$RUN_ID" \
+            --output-db "$OUTPUT_DB" --seed-receipt "$OUTPUT_DB.seed.json"
+      - name: Publish and verify current snapshot in the standard daily slot
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.YC_STORAGE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.YC_STORAGE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ru-central1
+          AWS_EC2_METADATA_DISABLED: 'true'
+        run: |
+          set -euo pipefail
+          slot="$(( $(date -u +%s) / 86400 % 7 ))"
+          python scripts/upload_verified_snapshot.py \
+            --database "$OUTPUT_DB" --source-manifest "$OUTPUT_DB.manifest.json" --bucket "$BUCKET" \
+            --key "backups/v1/daily-slot-${slot}/snapshot.sqlite3.gz" \
+            --output-manifest "$OUTPUT_DB.offhost-manifest.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: direct-yandex-backup-receipt-${{ github.run_id }}
+          path: ${{ env.OUTPUT_DB }}.offhost-manifest.json
+          if-no-files-found: error
+          retention-days: 30
