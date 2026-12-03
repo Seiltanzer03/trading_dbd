@@ -15,7 +15,6 @@ jobs:
     env:
       EXPECTED_SHA: 1c0abe65c5d536e7d6dad7bd8126edab4509e62a
       RUN_ID: ${{ github.run_id }}
-      OUTPUT_DB: ${{ runner.temp }}/offhost-backup/replica.sqlite3
       BUCKET: trading-dbd-backups-2026
     steps:
       - name: Make space on the disposable runner only
@@ -25,6 +24,7 @@ jobs:
           sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc
           sudo docker image prune -af
           df -h "$RUNNER_TEMP"
+          printf 'OUTPUT_DB=%s/offhost-backup/replica.sqlite3\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.EXPECTED_SHA }}
