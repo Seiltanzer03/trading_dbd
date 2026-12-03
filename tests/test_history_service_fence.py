@@ -213,3 +213,20 @@ def test_service_check_stays_blocked_after_bounded_or_permanent_failure(
     results = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert len(results) == attempts
     assert results[-1] == {'start_allowed': False, 'reason': reason}
+
+
+def test_service_retries_slow_cold_read_with_a_larger_sql_budget(monkeypatch, capsys):
+    budgets = []
+
+    def check(*_args, sql_seconds=5, **_kwargs):
+        budgets.append(sql_seconds)
+        if sql_seconds < 12:
+            return {'start_allowed': False, 'reason': 'HOT_HISTORY_STATE_CHECK_TIMEOUT'}
+        return {'start_allowed': True, 'reason': 'VERIFIED_HOT_RUNTIME_CAPABILITY'}
+
+    monkeypatch.setattr(fence, 'check_start', check)
+    monkeypatch.setattr(fence.time, 'sleep', lambda _seconds: None)
+    monkeypatch.setattr(sys, 'argv', ['history_service_fence.py', '--retry-transient'])
+    assert fence.main() == 0
+    assert budgets == [5, 15]
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])['start_allowed'] is True
