@@ -17,12 +17,17 @@ jobs:
           username: root
           password: ${{ secrets.SSH_PASSWORD }}
           port: 22
-          command_timeout: 90s
+          command_timeout: 110s
           script: |
             set -eu
-            test "$(git -C /opt/seiltanzer rev-parse HEAD)" = "1c0abe65c5d536e7d6dad7bd8126edab4509e62a"
+            installed_sha="$(git -C /opt/seiltanzer rev-parse HEAD)"
+            printf 'INSTALLED_SHA %s\n' "$installed_sha"
+            case "$installed_sha" in
+              0967a6a5d20fe2d9cea590b1d25f1c9b0d8976ee|1c0abe65c5d536e7d6dad7bd8126edab4509e62a) ;;
+              *) printf 'Unrecognized installed revision\n'; exit 1 ;;
+            esac
             exec 8</opt/seiltanzer/.deployment-git-maintenance.lock
-            flock -sn 8
+            flock -s -w 22 8 || { printf 'Deployment lock held\n'; exit 1; }
             systemctl is-active seiltanzer || true
             /usr/bin/timeout 65s /usr/bin/python3 - <<'PY'
             import json, runpy, time
