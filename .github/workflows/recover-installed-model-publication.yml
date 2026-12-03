@@ -1,0 +1,31 @@
+name: Resume installed model publications
+on:
+  push:
+    branches: [ops/history-cold-start-readonly-20261203]
+    paths: [.github/workflows/recover-installed-model-publication.yml]
+permissions:
+  contents: read
+  actions: write
+jobs:
+  dispatch:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXPECTED_SHA: 1c0abe65c5d536e7d6dad7bd8126edab4509e62a
+    steps:
+      - name: Resume standard exact-revision publications without restarting the service
+        run: |
+          set -euo pipefail
+          main=$(git ls-remote "https://github.com/${{ github.repository }}" refs/heads/main | cut -f1)
+          test "$main" = "$EXPECTED_SHA"
+          curl -fsS --connect-timeout 4 --max-time 10 -o /dev/null http://94.241.171.182:8790/api/state
+          payload=$(python3 -c 'import json, os; print(json.dumps({"ref":"main","inputs":{"expected_sha":os.environ["EXPECTED_SHA"]}}))')
+          for workflow in edge-family-sources.yml mathematical-edge.yml fomc-prospective-capture.yml; do
+            curl --fail-with-body --silent --show-error --max-time 15 \
+              -X POST -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/$workflow/dispatches" \
+              -d "$payload"
+            printf 'RESUMED %s %s\n' "$workflow" "$EXPECTED_SHA"
+          done
