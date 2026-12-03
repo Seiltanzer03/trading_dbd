@@ -10,31 +10,45 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 3
     steps:
-      - name: Time the unchanged history checks in read-only mode
+      - name: Observe service lifecycle and read-only readiness
         uses: appleboy/ssh-action@v1
         with:
           host: 94.241.171.182
           username: root
           password: ${{ secrets.SSH_PASSWORD }}
           port: 22
-          command_timeout: 110s
+          command_timeout: 60s
           script: |
             set -eu
-            installed_sha="$(git -C /opt/seiltanzer rev-parse HEAD)"
-            printf 'INSTALLED_SHA %s\n' "$installed_sha"
-            case "$installed_sha" in
-              0967a6a5d20fe2d9cea590b1d25f1c9b0d8976ee|1c0abe65c5d536e7d6dad7bd8126edab4509e62a) ;;
-              *) printf 'Unrecognized installed revision\n'; exit 1 ;;
-            esac
-            exec 8</opt/seiltanzer/.deployment-git-maintenance.lock
-            flock -s -w 22 8 || { printf 'Deployment lock held\n'; exit 1; }
-            systemctl is-active seiltanzer || true
-            /usr/bin/timeout 65s /usr/bin/python3 - <<'PY'
-            import json, runpy, time
-            namespace = runpy.run_path('/usr/local/lib/seiltanzer-history-start-guard.py')
-            check = namespace['check_start']
-            check.__globals__['SQL_SECONDS'] = 45
-            start = time.monotonic()
-            result = check('/opt/seiltanzer/data/trades.db', '/opt/seiltanzer')
-            print('HISTORY_COLD_READ', json.dumps(dict(result, elapsed_s=round(time.monotonic()-start, 3))))
+            printf 'INSTALLED_SHA %s\n' "$(git -C /opt/seiltanzer rev-parse HEAD)"
+            systemctl show seiltanzer -p ActiveState -p SubState -p MainPID
+            journalctl -b -u seiltanzer -g '^STARTUP_PHASE' -o cat --no-pager -n 8 || true
+            /usr/bin/python3 - <<'PY'
+            import concurrent.futures, json, time, urllib.error, urllib.request
+            base = 'http://127.0.0.1:8790'
+            def read(name, path):
+                start = time.monotonic()
+                try:
+                    with urllib.request.urlopen(base+path, timeout=7) as reply:
+                        data = json.load(reply)
+                        row = {'http': reply.status, 'elapsed_s': round(time.monotonic()-start, 3)}
+                        if name == 'snapshot':
+                            for key in ('ready','decision_ready','current_instrument','build_ms','last_error'):
+                                row[key] = data.get(key)
+                            model = data.get('family_market_forecasts') or {}
+                            row['published_for_sha'] = model.get('published_for_sha')
+                            row['available_forecasts'] = model.get('available_forecasts_at_capture')
+                        elif name == 'position':
+                            context = data.get('execution_reconciliation') or {}
+                            row['reconciliation_required'] = context.get('required') is True
+                            row['command_n'] = len(context.get('commands') or [])
+                        return name, row
+                except urllib.error.HTTPError as error:
+                    return name, {'http': error.code}
+                except OSError as error:
+                    return name, {'error': type(error).__name__}
+            paths = [('state','/api/state'), ('snapshot','/api/ai/snapshot/status'), ('position','/api/position')]
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+                for result in executor.map(lambda row: read(*row), paths):
+                    print('TERMINAL_READY', json.dumps(result))
             PY
