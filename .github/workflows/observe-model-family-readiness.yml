@@ -1,0 +1,54 @@
+name: Observe all live model families
+on:
+  push:
+    branches: [ops/family-readiness-20261203]
+    paths: [.github/workflows/observe-model-family-readiness.yml]
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    steps:
+      - name: Observe read-only family prerequisites without trader data
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 94.241.171.182
+          username: root
+          password: ${{ secrets.SSH_PASSWORD }}
+          port: 22
+          command_timeout: 50s
+          script: |
+            set -eu
+            git -C /opt/seiltanzer rev-parse HEAD
+            /usr/bin/python3 - <<'PY'
+            import concurrent.futures, json, time, urllib.error, urllib.request
+            base = 'http://127.0.0.1:8790'
+            def read(name, path):
+                try:
+                    with urllib.request.urlopen(base+path, timeout=9) as reply:
+                        data = json.load(reply)
+                    if name == 'snapshot':
+                        r = data.get('family_market_forecasts') or {}
+                        return name, {k:r.get(k) for k in ('instrument','published_for_sha','captured_ts','available_forecasts_at_capture','qualified_preferences_at_capture')}, {
+                            f:{k:v.get(k) for k in ('trained_model_valid','forecast_available_at_capture','preference_available_at_capture','target_provider','reason')}
+                            for f,v in (r.get('families') or {}).items()}
+                    if name == 'macro':
+                        r = data.get('treasury_live_t0') or {}
+                        return name, {k:r.get(k) for k in ('state','available','reason','last_error','last_success_ts','fetch_age_seconds')}, {
+                            k:(data.get('numeric_transport') or {}).get(k) for k in ('installed','reason','state','status')}
+                    if name == 'state':
+                        feeds = (data.get('tick') or {}).get('feeds') or {}
+                        return name, {k:{'source':v.get('source'), 'status':v.get('status'),
+                            'age_sec':int(time.time()-v['ts']) if isinstance(v.get('ts'),(float,int)) else None}
+                            for k,v in feeds.items() if isinstance(v,dict) and k in ('price','chain','proxy_price')}
+                    r=data.get('decision_family_sources') or {}
+                    return name,{k:r.get(k) for k in ('state','reason','captured_ts','last_attempt_ts')}
+                except (OSError,ValueError) as error:
+                    return name, {'error':type(error).__name__}
+            paths=[('snapshot','/api/ai/snapshot/status'),('macro','/api/research/macro/status'),
+                   ('state','/api/state'),('worker','/api/research/runtime/worker-status')]
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+                for result in executor.map(lambda row:read(*row),paths):
+                    print('MODEL_FAMILY_READINESS',json.dumps(result))
+            PY
