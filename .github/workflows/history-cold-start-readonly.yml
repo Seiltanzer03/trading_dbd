@@ -1,0 +1,35 @@
+name: Observe cold history start read
+on:
+  push:
+    branches: [ops/history-cold-start-readonly-20261203]
+    paths: [.github/workflows/history-cold-start-readonly.yml]
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    steps:
+      - name: Time the unchanged history checks in read-only mode
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 94.241.171.182
+          username: root
+          password: ${{ secrets.SSH_PASSWORD }}
+          port: 22
+          command_timeout: 90s
+          script: |
+            set -eu
+            test "$(git -C /opt/seiltanzer rev-parse HEAD)" = "1c0abe65c5d536e7d6dad7bd8126edab4509e62a"
+            exec 8</opt/seiltanzer/.deployment-git-maintenance.lock
+            flock -sn 8
+            systemctl is-active seiltanzer || true
+            /usr/bin/timeout 65s /usr/bin/python3 - <<'PY'
+            import json, runpy, time
+            namespace = runpy.run_path('/usr/local/lib/seiltanzer-history-start-guard.py')
+            check = namespace['check_start']
+            check.__globals__['SQL_SECONDS'] = 45
+            start = time.monotonic()
+            result = check('/opt/seiltanzer/data/trades.db', '/opt/seiltanzer')
+            print('HISTORY_COLD_READ', json.dumps(dict(result, elapsed_s=round(time.monotonic()-start, 3))))
+            PY
