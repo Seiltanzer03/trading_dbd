@@ -1256,6 +1256,14 @@ $('#btn-ai-verdict').addEventListener('click', async () => {
       : `ИИ-РАЗБОР НЕДОСТУПЕН${status}`;
     out.textContent = `${title}: ${err.message}${req}`;
     if (needsReconciliation) {
+      const currentTradeId = S.tick?.trade?.id;
+      if (currentTradeId != null && currentTradeId !== err.reconciliation.trade_id) {
+        out.textContent = 'Сделка изменилась. Откройте разбор текущей сделки заново.';
+        return;
+      }
+      if (err.positionReview?.mode === 'position_review' && typeof err.positionReview.verdict === 'string') {
+        out.textContent += `\n\n${err.positionReview.verdict}`;
+      }
       $('#ai-edge-management').replaceChildren();
       $('#ai-shadow-action').replaceChildren();
       mountBrokerReconciliation($('#ai-management-execution'), err.reconciliation, apiPost,

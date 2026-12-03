@@ -1375,7 +1375,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         active = engine.journal.active_trade()
         unresolved = engine.position.execution_reconciliation(active) if active else None
         if unresolved:
-            return reconciliation_response(unresolved, req_id)
+            from .ai_context_review import reconciliation_review
+            return await trace.to_thread('position_review', reconciliation_review,
+                                         engine, active, unresolved, req_id)
         if ai_lock.locked() or review_executor().busy:
             return JSONResponse(
                 status_code=429,

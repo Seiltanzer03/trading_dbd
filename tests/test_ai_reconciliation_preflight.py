@@ -47,6 +47,10 @@ def test_production_preflight_exposes_pending_before_retryable_warmup(
         before = engine.position.state(trade)
         materializer._invalidated_reason = reason
         materializer._building = True
+        monkeypatch.setattr(engine, 'canonical_tick_payload', lambda **_: {
+            'instrument': trade['instrument'], 'feeds': {'price': {
+                'value': 110., 'source': 'TradingView stream OANDA:NAS100USD',
+                'status': 'live', 'ts': time.time() - 1}}})
         for _ in range(3):
             response = client.post('/api/ai/verdict')
             assert response.status_code == 409, response.text
@@ -56,6 +60,14 @@ def test_production_preflight_exposes_pending_before_retryable_warmup(
             assert body['error']['request_id'].startswith('ai-')
             assert body['reconciliation']['trade_id'] == 1
             assert body['reconciliation']['broker_state_verified'] is False
+            preview = body['position_review']
+            assert preview['mode'] == 'position_review'
+            assert preview['analysis_source'] == 'server'
+            assert preview['decision_data']['mode'] == 'BROKER_RECONCILIATION_REQUIRED'
+            assert 'Остаток по журналу' in preview['verdict']
+            assert '110.00' in preview['verdict']
+            assert 'Оценка всей позиции' not in preview['verdict']
+            assert not ({'management_decision', 'llm_shadow_decision'} & preview.keys())
             assert [(c['decision_id'], c['policy'], c['execution_status'])
                     for c in body['reconciliation']['commands']] == [
                         (identity, policy, 'pending_execution')]

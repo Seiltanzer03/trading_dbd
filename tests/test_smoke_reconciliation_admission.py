@@ -13,7 +13,10 @@ def _case(monkeypatch):
     position = {'trade_id': 144, 'execution_reconciliation': context}
     body = {'ok': False, 'api_version': AI_API_VERSION,
             'error': {'code': 'broker_reconciliation_required', 'retriable': False},
-            'reconciliation': deepcopy(context)}
+            'reconciliation': deepcopy(context),
+            'position_review': {'mode': 'position_review', 'analysis_source': 'server',
+                                'decision_data': {'mode': 'BROKER_RECONCILIATION_REQUIRED'},
+                                'verdict': 'Разбор позиции по журналу'}}
     # These separate existing isolated-sandbox checks are outside this reader.
     for name in ('verify_management_ack_guard_contract', 'verify_trade_settlement_contract',
                  'verify_isolated_unified_management_contract'):
@@ -34,6 +37,7 @@ def test_smoke_validates_real_reconciliation_without_waiting_for_unneeded_snapsh
     smoke.verify_ai_verdict()
     output = capsys.readouterr().out
     assert 'AI_VERDICT_RECONCILIATION_CONTRACT PASS' in output
+    assert 'AI_PENDING_POSITION_REVIEW PASS' in output
     assert 'llm_availability_not_proven=True' in output
     assert position['execution_reconciliation']['commands'][0]['execution_status'] == 'pending_execution'
 

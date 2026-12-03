@@ -77,6 +77,7 @@ async function fetchStructuredOnce(url, init = {}) {
       || (typeof parsed.body?.error === 'string' ? parsed.body.error : 'http_error');
     error.retryAfterSec = Number(parsed.body?.retry_after_sec || 0) || 0;
     error.reconciliation = parsed.body?.reconciliation || null;
+    error.positionReview = parsed.body?.position_review || null;
     throw error;
   }
   if (!parsed.body || typeof parsed.body !== 'object') {
