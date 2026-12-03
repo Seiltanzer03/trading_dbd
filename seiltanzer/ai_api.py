@@ -64,14 +64,17 @@ def error_body(code: str, message: str, req_id: str, *, retriable: bool) -> dict
     }
 
 
-def reconciliation_response(context: dict, req_id: str):
+def reconciliation_response(context: dict, req_id: str, *, position_review: dict | None = None):
     """The same factual-state requirement at preflight and publication guards."""
     from fastapi.responses import JSONResponse
-    return JSONResponse(status_code=409, content={
+    body = {
         **error_body('broker_reconciliation_required',
             'Требуется сверка с брокером: подтвердите фактическую позицию и судьбу прежних команд. '
             'Новая торговая команда не выдана.', req_id, retriable=False),
-        'reconciliation': context}, headers={'Cache-Control': 'no-store'})
+        'reconciliation': context}
+    if position_review is not None:
+        body['position_review'] = position_review
+    return JSONResponse(status_code=409, content=body, headers={'Cache-Control': 'no-store'})
 
 
 def success_body(result: dict, req_id: str, *, degraded: bool = False,

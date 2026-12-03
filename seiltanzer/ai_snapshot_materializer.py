@@ -696,8 +696,8 @@ def install_ai_snapshot_materializer(app: Any) -> AISnapshotMaterializer:
         unresolved = (position.execution_reconciliation(trade)
                       if trade is not None and position is not None else None)
         if unresolved:
-            from .ai_api import reconciliation_response
-            return reconciliation_response(unresolved, request_id)
+            from .ai_context_review import reconciliation_review
+            return reconciliation_review(engine, trade, unresolved, request_id)
         if trade is not None and materializer._indicative_price_only():
             return None
         reason = materializer._event_reason()

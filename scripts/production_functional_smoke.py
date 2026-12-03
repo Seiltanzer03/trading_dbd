@@ -492,6 +492,13 @@ def verify_ai_verdict() -> None:
         if code == 409 and ((body or {}).get('error') or {}).get('code') == 'broker_reconciliation_required':
             position = assert_route('/api/position')
             verify_execution_reconciliation_contract(body, position)
+            if pending.get('required') is True:
+                review = body['position_review']
+                assert review['mode'] == 'position_review' and review['analysis_source'] == 'server'
+                assert review['decision_data']['mode'] == 'BROKER_RECONCILIATION_REQUIRED'
+                assert isinstance(review['verdict'], str) and review['verdict'].strip()
+                assert not {'management_decision', 'llm_shadow_decision'} & review.keys()
+                print('AI_PENDING_POSITION_REVIEW PASS')
             print('AI_VERDICT_RECONCILIATION_CONTRACT PASS new_command=False broker_state_verified=False llm_availability_not_proven=True')
             return
         if code == 503 and ((body or {}).get("error") or {}).get("code") in {

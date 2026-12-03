@@ -3,12 +3,13 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import logging
 import os
 import time
 
 import httpx
 
-from .ai_api import provider_error, success_body
+from .ai_api import provider_error, reconciliation_response, success_body
 from .ai_provider_explanation import _provider_headers, _sanitize_explanation
 from .ai_provider_transport import post_json
 from .ai_review_jobs import assert_review_deadline, provider_transport_timeout
@@ -21,7 +22,9 @@ _REASONS = {
     'PRICE_UNAVAILABLE': 'Нет свежей подтверждённой котировки инструмента.',
     'SNAPSHOT_UPDATING': 'Полный расчёт действий обновляется в фоне. Ниже приведены доступные данные позиции.',
     'MARKET_CHANGED': 'Котировка изменилась или потеряла актуальность при расчёте действий.',
+    'BROKER_RECONCILIATION_REQUIRED': 'Предыдущее действие ожидает сверки. Фактический объём и уровни у брокера пока неизвестны.',
 }
+logger = logging.getLogger(__name__)
 
 
 def _clock(stamp):
@@ -170,6 +173,8 @@ def _render(facts, notes, explanation, block, now):
 
     direction = {'long': 'лонг', 'short': 'шорт'}.get(facts['direction'], facts['direction'])
     remaining = fmt(facts['exposure'], '.0%')
+    pending = block['mode'] == 'BROKER_RECONCILIATION_REQUIRED'
+    volume_label = 'Остаток по журналу от первоначального объёма' if pending else 'Остаток от первоначального объёма'
     fill_basis = {
         'user_supplied_broker_fill': 'Цены исполнений внесены пользователем.',
         'estimate_or_unspecified': 'В журнале есть оценочные цены исполнений.',
@@ -179,7 +184,7 @@ def _render(facts, notes, explanation, block, now):
         f'{facts["instrument"]} · {direction} · снимок {_clock(now)}',
         '',
         'ПОЗИЦИЯ',
-        f'Остаток от первоначального объёма {remaining}. '
+        f'{volume_label} {remaining}. '
         f'Вход {fmt(facts["entry"])} · стоп {fmt(facts["stop"])} · цель {fmt(facts["take"])}.',
         f'Зафиксировано по журналу {fmt(facts["realized_r"], "+.3f")} R до издержек.',
         *([fill_basis] if fill_basis else []),
@@ -189,11 +194,16 @@ def _render(facts, notes, explanation, block, now):
         f'{fmt(facts["price"])} · {facts["price_source"] or "источник недоступен"} · {_clock(facts["price_ts"])}.',
     ]
     if facts['current_r'] is not None:
-        lines.extend([
-            f'Открытая часть {fmt(facts["current_r"], "+.3f")} R · '
-            f'до стопа {fmt(facts["to_stop_r"], "+.3f")} R · до цели {fmt(facts["to_take_r"], "+.3f")} R.',
-            f'Оценка всей позиции по котировке {fmt(facts["marked_r"], "+.3f")} R до издержек.',
-        ])
+        if pending:
+            lines.append(f'Движение от входа {fmt(facts["current_r"], "+.3f")} R. '
+                         f'По уровням журнала до стопа {fmt(facts["to_stop_r"], "+.3f")} R '
+                         f'и до цели {fmt(facts["to_take_r"], "+.3f")} R.')
+        else:
+            lines.extend([
+                f'Открытая часть {fmt(facts["current_r"], "+.3f")} R · '
+                f'до стопа {fmt(facts["to_stop_r"], "+.3f")} R · до цели {fmt(facts["to_take_r"], "+.3f")} R.',
+                f'Оценка всей позиции по котировке {fmt(facts["marked_r"], "+.3f")} R до издержек.',
+            ])
     reference = facts['reference']
     if reference:
         lines.extend(['', f'ЗАКРЫТЫЕ СВЕЧИ · {reference["ticker"]}',
@@ -229,3 +239,14 @@ def context_review(engine, trade, block, request_id, *, allow_provider=True):
     body.update(mode='position_review', decision_data=block, analysis_source=(
         'server' if explanation is None else 'llm_explanation'))
     return body
+
+
+def reconciliation_review(engine, trade, context, request_id):
+    """Keep the execution block visible while rendering current read-only facts."""
+    try:
+        review = context_review(engine, trade, {'mode': 'BROKER_RECONCILIATION_REQUIRED'},
+                                request_id, allow_provider=False)
+    except Exception as exc:
+        logger.warning('Pending-execution position review unavailable: %s', type(exc).__name__)
+        review = None
+    return reconciliation_response(context, request_id, position_review=review)
