@@ -1,4 +1,4 @@
-name: Observe cold history start read
+name: Verify installed position review
 on:
   push:
     branches: [ops/history-cold-start-readonly-20261203]
@@ -6,49 +6,66 @@ on:
 permissions:
   contents: read
 jobs:
-  observe:
+  verify:
     runs-on: ubuntu-22.04
-    timeout-minutes: 3
+    timeout-minutes: 21
     steps:
-      - name: Observe service lifecycle and read-only readiness
+      - name: Wait for locally started service and test the reconciliation report
         uses: appleboy/ssh-action@v1
         with:
           host: 94.241.171.182
           username: root
           password: ${{ secrets.SSH_PASSWORD }}
           port: 22
-          command_timeout: 60s
+          command_timeout: 19m
           script: |
             set -eu
-            printf 'INSTALLED_SHA %s\n' "$(git -C /opt/seiltanzer rev-parse HEAD)"
-            systemctl show seiltanzer -p ActiveState -p SubState -p MainPID
-            journalctl -b -u seiltanzer -g '^STARTUP_PHASE' -o cat --no-pager -n 8 || true
+            test "$(git -C /opt/seiltanzer rev-parse HEAD)" = "1c0abe65c5d536e7d6dad7bd8126edab4509e62a"
             /usr/bin/python3 - <<'PY'
-            import concurrent.futures, json, time, urllib.error, urllib.request
+            import json, subprocess, time, urllib.error, urllib.request
             base = 'http://127.0.0.1:8790'
-            def read(name, path):
-                start = time.monotonic()
+
+            def request(path, method='GET'):
+                req = urllib.request.Request(base + path, method=method)
+                with urllib.request.urlopen(req, timeout=8) as response:
+                    return response.status, json.load(response)
+
+            deadline = time.monotonic() + 17 * 60
+            while time.monotonic() < deadline:
+                if subprocess.run(['systemctl', 'is-active', '--quiet', 'seiltanzer']).returncode:
+                    raise SystemExit('SERVICE_BECAME_INACTIVE')
                 try:
-                    with urllib.request.urlopen(base+path, timeout=7) as reply:
-                        data = json.load(reply)
-                        row = {'http': reply.status, 'elapsed_s': round(time.monotonic()-start, 3)}
-                        if name == 'snapshot':
-                            for key in ('ready','decision_ready','current_instrument','build_ms','last_error'):
-                                row[key] = data.get(key)
-                            model = data.get('family_market_forecasts') or {}
-                            row['published_for_sha'] = model.get('published_for_sha')
-                            row['available_forecasts'] = model.get('available_forecasts_at_capture')
-                        elif name == 'position':
-                            context = data.get('execution_reconciliation') or {}
-                            row['reconciliation_required'] = context.get('required') is True
-                            row['command_n'] = len(context.get('commands') or [])
-                        return name, row
-                except urllib.error.HTTPError as error:
-                    return name, {'http': error.code}
-                except OSError as error:
-                    return name, {'error': type(error).__name__}
-            paths = [('state','/api/state'), ('snapshot','/api/ai/snapshot/status'), ('position','/api/position')]
-            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
-                for result in executor.map(lambda row: read(*row), paths):
-                    print('TERMINAL_READY', json.dumps(result))
+                    code, _ = request('/api/state')
+                    if code == 200:
+                        print('STATE_HTTP_200', flush=True)
+                        break
+                except OSError:
+                    pass
+                time.sleep(20)
+            else:
+                raise SystemExit('TERMINAL_READY_DEADLINE')
+
+            status, state = request('/api/position')
+            pending = (state.get('execution_reconciliation') or {}).get('required') is True
+            if not pending:
+                print('RECONCILIATION_PRECONDITION_ABSENT', flush=True)
+                raise SystemExit(0)
+
+            try:
+                status, _ = request('/api/ai/verdict', 'POST')
+            except urllib.error.HTTPError as error:
+                status, body = error.code, json.loads(error.read())
+            else:
+                raise SystemExit(f'ACTUAL_RECONCILIATION_STATUS_{status}')
+            context = body.get('reconciliation') or {}
+            review = body.get('position_review') or {}
+            assert status == 409 and body.get('error', {}).get('code') == 'broker_reconciliation_required'
+            assert context.get('trade_id') == state.get('trade_id') and context.get('broker_state_verified') is False
+            assert review.get('mode') == 'position_review' and review.get('analysis_source') == 'server'
+            assert review.get('decision_data', {}).get('mode') == 'BROKER_RECONCILIATION_REQUIRED'
+            assert isinstance(review.get('verdict'), str) and review['verdict'].strip()
+            assert not ({'management_decision', 'llm_shadow_decision'} & (review.keys() | body.keys()))
+            print('AI_PENDING_POSITION_REVIEW live=true http=409 new_command=false', flush=True)
             PY
+      - name: Check public HTTP without retaining the response
+        run: curl -fsS --connect-timeout 4 --max-time 10 -o /dev/null -w 'public_http=%{http_code} duration=%{time_total}\n' http://94.241.171.182:8790/api/state
