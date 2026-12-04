@@ -139,7 +139,12 @@ def build_report(sources, errors, captured_ts, horizons=SEARCH_HORIZONS, *, fami
         'production_authority': False, 'automatic_execution': False,
         'family_market_models': family_models,
         'family_reference_sources':[{k:s.get(k) for k in ('instrument','provider','ticker','interval',
-            'received_ts','observed_ts','source_sha256','reference_scope')} | {'bar_count':len(s.get('bars',[]))}
+            'received_ts','observed_ts','source_sha256','reference_scope')} | {
+                'bar_count':len(s.get('bars',[])),
+                'first_bar_end_ts':s['bars'][0]['bar_end_ts'] if s.get('bars') else None,
+                'archive_input_count':len((s.get('training_history') or {}).get('inputs', ())),
+                'excluded_conflicts':len((s.get('training_history') or {}).get('excluded_conflict_ends', ())),
+            }
             for s in family_target_sources or [] if isinstance(s,dict)],
         'family_model_continuity':model_continuity,
         'historical_macro_source': ({'available':True,**macro_archive.summary()} if macro_archive is not None
@@ -203,6 +208,8 @@ def main():
     parser.add_argument('--refresh-sources', action='store_true', help='refresh public bars off-host; --sources supplies read-only fallback')
     parser.add_argument('--family-reference-sources',action='store_true',
                         help='collect independent configured family targets within the total refresh budget')
+    parser.add_argument('--family-reference-history', type=Path,
+                        help='previous exact reference chart windows recovered off-host')
     parser.add_argument('--model-cache-dir',help='Bounded local frozen family-model cache')
     parser.add_argument('--cache-dir', help='per-provider hash-verified off-host source cache')
     parser.add_argument('--source-days', type=int, default=60)
@@ -235,6 +242,18 @@ def main():
             from seiltanzer.reference_market_series import collect_reference_sources
             family_target_sources,reference_errors=collect_reference_sources(captured,
                 budget_seconds=min(45.,args.source_budget_seconds/3.))
+            if args.family_reference_history is not None:
+                from scripts.restore_reference_market_history import MAX_RESTORED_BYTES
+                from seiltanzer.reference_market_history import MAX_ARCHIVES, merge_reference_history
+                try:
+                    if args.family_reference_history.stat().st_size > MAX_RESTORED_BYTES:
+                        raise ValueError('REFERENCE_ARCHIVE_MERGE_INPUT_OVER_BOUND')
+                    archives = json.loads(args.family_reference_history.read_bytes())
+                    if not isinstance(archives, list) or len(archives) > MAX_ARCHIVES:
+                        raise ValueError('REFERENCE_ARCHIVE_COUNT_INVALID')
+                    family_target_sources = merge_reference_history(family_target_sources, archives, captured)
+                except (OSError, TypeError, ValueError, RecursionError) as exc:
+                    reference_errors['archive'] = type(exc).__name__
         remaining_budget=(max(1.,args.source_budget_seconds-(time.monotonic()-refresh_started))
                           if args.family_reference_sources else args.source_budget_seconds)
         sources, errors, attempts = collect_fresh_sources(
