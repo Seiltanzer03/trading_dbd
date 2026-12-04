@@ -99,7 +99,8 @@ def _instrument_matrix(rows, sources, captured_ts):
 
 
 def build_report(sources, errors, captured_ts, horizons=SEARCH_HORIZONS, *, family_history=None,
-                 macro_archive=None,previous_family_reports=None,related_sources=None,family_target_sources=None):
+                 macro_archive=None,previous_family_reports=None,related_sources=None,family_target_sources=None,
+                 futures_flow_sources=None):
     rows, audited_sources = {}, []
     errors = dict(errors)
     for source in sources:
@@ -131,7 +132,7 @@ def build_report(sources, errors, captured_ts, horizons=SEARCH_HORIZONS, *, fami
     from seiltanzer.edge_family_market import train_market_families
     family_models = train_market_families(sources, captured_ts, horizons=horizons,
         feature_history=family_history,macro_archive=macro_archive,related_sources=related_sources,
-        family_target_sources=family_target_sources)
+        family_target_sources=family_target_sources,futures_flow_sources=futures_flow_sources)
     from seiltanzer.edge_family_model_retention import retain_fitted_families
     family_models,model_continuity=retain_fitted_families(family_models,previous_family_reports or [],captured_ts)
     return {
@@ -226,11 +227,14 @@ def main():
     sources, errors, attempts = [], {}, {}
     diagnostic_sources = [];previous_family_reports=[]
     family_target_sources=[];reference_errors={}
+    futures_flow_sources = {}
+    futures_flow_errors = {}
     if args.sources:
         data = json.loads(Path(args.sources).read_text())
         sources, errors = data['sources'], data.get('errors', {})
         diagnostic_sources = data.get('diagnostic_sources', [])
         family_target_sources=data.get('family_target_sources',[])
+        futures_flow_sources=data.get('futures_flow_sources',{})
         if isinstance(data.get('previous_family_model_report'),dict):
             previous_family_reports.append(data['previous_family_model_report'])
     if args.refresh_sources or not args.sources:
@@ -254,6 +258,11 @@ def main():
                     family_target_sources = merge_reference_history(family_target_sources, archives, captured)
                 except (OSError, TypeError, ValueError, RecursionError) as exc:
                     reference_errors['archive'] = type(exc).__name__
+            from seiltanzer.edge_family_futures_flow import collect_futures_flow_history
+            available_budget = args.source_budget_seconds - (time.monotonic() - refresh_started)
+            if available_budget > 1:
+                futures_flow_sources, futures_flow_errors = collect_futures_flow_history(
+                    captured, budget_seconds=min(20., available_budget))
         remaining_budget=(max(1.,args.source_budget_seconds-(time.monotonic()-refresh_started))
                           if args.family_reference_sources else args.source_budget_seconds)
         sources, errors, attempts = collect_fresh_sources(
@@ -270,7 +279,8 @@ def main():
         path.write_text(json.dumps({'sources': sources, 'errors': errors, 'exported_ts': captured,
                                    'diagnostic_sources': diagnostic_sources,
                                    'family_target_sources':family_target_sources,
-                                   'collection_attempts': attempts}, ensure_ascii=False, allow_nan=False))
+                                   'futures_flow_sources':futures_flow_sources,
+                                   'collection_attempts': attempts}, ensure_ascii=False, allow_nan=False, separators=(',', ':')))
     from seiltanzer.edge_family_model_retention import read_fitted_cache,write_fitted_cache
     if args.model_cache_dir:
         previous=read_fitted_cache(Path(args.model_cache_dir)/'latest.json')
@@ -285,8 +295,10 @@ def main():
             parser.error('--family-history must be an instrument/family matrix')
     report = build_report(sources, errors, captured, horizons, family_history=family_history,
                          macro_archive=macro_archive,previous_family_reports=previous_family_reports,
-                         related_sources=diagnostic_sources,family_target_sources=family_target_sources)
+                         related_sources=diagnostic_sources,family_target_sources=family_target_sources,
+                         futures_flow_sources=futures_flow_sources)
     report['family_reference_source_errors']=reference_errors
+    report['futures_flow_source_errors']=futures_flow_errors
     if macro_error is not None:
         report['historical_macro_source']={'available':False,'reason':macro_error}
     report['collection_attempts'] = attempts

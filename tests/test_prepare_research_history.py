@@ -4,6 +4,7 @@ import importlib
 import json
 import os
 import sqlite3
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -93,6 +94,14 @@ def test_research_refuses_same_size_rewrite_during_verification(tmp_path, monkey
         path.chmod(0o444)
         os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
         assert path.stat().st_size == info.st_size
+        # A rewrite within the same filesystem clock tick can leave ctime equal.
+        # Make the metadata change observable while keeping mtime pinned.
+        deadline = time.monotonic() + 1
+        while path.stat().st_ctime_ns == info.st_ctime_ns:
+            if time.monotonic() >= deadline:
+                pytest.fail('Unable to advance the fixture file ctime')
+            time.sleep(.005)
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
         return verified
 
     monkeypatch.setattr(prep, 'verify', verify_then_rewrite)

@@ -841,7 +841,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         last = {"price": 0.0, "proxy_price": 0.0, "intraday": 0.0, "vols": 0.0, "family_reference": 0.0,
                 "daily": 0.0, "chain": 0.0, "iv_surface": 0.0, "correlation": 0.0, "bybit": 0.0,
-                'decision_metrics':0.0,'family_sources':0.0}
+                'decision_metrics':0.0,'family_sources':0.0,'futures_trade_flow':0.0}
         running: dict[str, asyncio.Task] = {}
         tick_task: asyncio.Task | None = None
         state_task: asyncio.Task | None = None
@@ -867,6 +867,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "bybit": 15.0,
             'decision_metrics':30.0,
             'family_sources':30.0,
+            'futures_trade_flow':30.0,
         }
         jobs = {
             "price": engine.market.refresh_price,
@@ -881,6 +882,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "bybit": engine.market.refresh_bybit,
             'decision_metrics':engine.decision_metric_runtime.refresh,
             'family_sources':engine.family_source_refresher.refresh,
+            'futures_trade_flow':engine.market.refresh_futures_trade_flow,
         }
 
         async def calculate_tick():

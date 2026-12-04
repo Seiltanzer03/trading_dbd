@@ -35,7 +35,7 @@ def _period(filename, symbol):
     return start, end
 
 
-def parse_archive(body, checksum, *, filename, symbol, cutoff):
+def parse_archive(body, checksum, *, filename, symbol, cutoff, futures=False):
     """Validate every row, including excluded future rows, before returning any."""
     start, end = _period(filename, symbol)
     if len(body) > MAX_ZIP_BYTES or len(checksum) > 512:
@@ -62,7 +62,14 @@ def parse_archive(body, checksum, *, filename, symbol, cutoff):
                 raise ValueError('BINANCE_ARCHIVE_SIZE_EXCEEDS_BOUND')
             reader = csv.reader(io.StringIO(raw.decode('ascii')))
             # Spot archives changed from milliseconds to microseconds in 2025.
-            unit = 1_000_000 if start.year >= 2025 else 1000
+            unit = 1_000_000 if not futures and start.year >= 2025 else 1000
+            if futures:
+                header = next(reader, None)
+                expected_header = ['open_time', 'open', 'high', 'low', 'close', 'volume', 'close_time',
+                                   'quote_volume', 'count', 'taker_buy_volume', 'taker_buy_quote_volume',
+                                   'ignore']
+                if header != expected_header:
+                    raise ValueError('BINANCE_FUTURES_ARCHIVE_HEADER_INVALID')
             for index, row in enumerate(reader):
                 if index >= MAX_ROWS or len(row) != 12:
                     raise ValueError('BINANCE_ARCHIVE_ROW_SCHEMA_INVALID')
