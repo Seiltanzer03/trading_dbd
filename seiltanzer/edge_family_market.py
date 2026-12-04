@@ -315,7 +315,7 @@ def train_market_families(sources, captured, *, horizons=SEARCH_HORIZONS, featur
             # Choose by actual input availability, before fitting or seeing any
             # held-out score. An optional damaged lane cannot relabel a target.
             if (code not in reference_duplicates and reference is not None
-                    and validate_reference_series(reference,code,captured) is None
+                    and validate_reference_series(reference,code,captured,training=True) is None
                     and len(reference['bars'])>=1+180*(min(horizons)//5)):
                 source=reference
             if not isinstance(source, dict):
@@ -331,11 +331,13 @@ def train_market_families(sources, captured, *, horizons=SEARCH_HORIZONS, featur
             provenance = {'provider': source['provider'], 'ticker': source['ticker'], 'interval': '5m',
                 'bars_sha256': fingerprint(bars), 'not_broker_execution_bars': True}
             if source.get('provider')==PROVIDER:
-                if validate_reference_series(source,code,captured) is not None:
+                if validate_reference_series(source,code,captured,training=True) is not None:
                     raise ValueError('TARGET_CONFIGURED_SERIES_MISMATCH')
                 provenance.update(reference_contract=REFERENCE_CONTRACT,resolved_symbol=source['resolved_symbol'],
                     reference_received_ts=source['received_ts'],
                     reference_scope='INDEPENDENT_FORECAST_REFERENCE_NOT_EXECUTION_QUOTE')
+                if 'training_history' in source:
+                    provenance['reference_history_sha256'] = source['training_history']['proof_sha256']
             code_history = history.get(code)
             if not isinstance(code_history, dict) or simulated_evidence(code_history, recursive=False):
                 code_history = {}

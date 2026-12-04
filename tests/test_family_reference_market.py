@@ -34,6 +34,61 @@ def test_damaged_optional_reference_does_not_relabel_or_remove_the_legacy_target
     assert result['NAS100']['session']['source']['ticker']=='^NDX'
 
 
+def reference_window(first, last):
+    import math
+
+    raw = reference_source()
+    bars = []
+    for offset in range(first, last + 1):
+        value = 100. + .4 * math.sin(offset / 7)
+        bars.append(dict(bar_end_ts=T0 + 300 * offset, open=value, high=value + .1,
+                         low=value - .1, close=value))
+    end = bars[-1]['bar_end_ts']
+    return {**raw, 'bars': bars, 'source_sha256': fingerprint(bars),
+            'received_ts': end + 2, 'request_started_ts': end + 1, 'observed_ts': end}
+
+
+def test_training_reuses_completed_same_chart_history_beyond_the_provider_window():
+    from seiltanzer.reference_market_history import merge_reference_history
+    from seiltanzer.reference_market_series import validate_reference_series
+
+    older = reference_window(-5399, -700)
+    latest = reference_window(-4799, 0)
+    cutoff = T0 + 5
+    combined, = merge_reference_history([latest], [[older]], cutoff)
+
+    assert len(combined['bars']) == 5400
+    assert combined['received_ts'] == latest['received_ts']
+    assert combined['training_history']['inputs'][1]['received_ts'] == older['received_ts']
+    assert validate_reference_series(combined, 'NAS100', cutoff, runtime=True) is not None
+    report = market().train_market_families([source()], cutoff, horizons=(15,),
+                                           family_target_sources=[combined])
+    trained = report['NAS100']['session']
+    assert trained['status'] == 'TRAINED'
+    assert trained['training_n'] == 1799
+    assert trained['source']['ticker'] == 'OANDA:NAS100USD'
+
+
+def test_training_archive_keeps_gaps_and_quarantines_only_revised_bars():
+    from seiltanzer.reference_market_history import merge_reference_history
+
+    latest = reference_window(-6, 0)
+    older = reference_window(-10, -5)
+    disputed = older['bars'][-1]
+    disputed['close'] += .01
+    older['source_sha256'] = fingerprint(older['bars'])
+    wrong = {**reference_window(-15, -12), 'ticker': 'OANDA:US30USD'}
+    late = {**reference_window(-20, -16), 'received_ts': T0 + 6}
+    combined, = merge_reference_history([latest], [[older], [wrong], [late]], T0 + 5)
+    ends = [bar['bar_end_ts'] for bar in combined['bars']]
+
+    assert ends == [T0 + 300 * offset for offset in range(-10, 1) if offset != -5]
+    assert combined['training_history']['excluded_conflict_ends'] == [T0 - 1500]
+    again, = merge_reference_history([latest], [[combined]], T0 + 5)
+    assert again['bars'] == combined['bars']
+    assert again['training_history']['excluded_conflict_ends'] == [T0 - 1500]
+
+
 def reference_runtime(tmp_path,monkeypatch):
     import json
     engine,snapshot,report,path=runtime(tmp_path,monkeypatch)

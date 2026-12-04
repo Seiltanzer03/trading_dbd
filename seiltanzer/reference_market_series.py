@@ -17,6 +17,7 @@ SYMBOLS = {code: item.tradingview_symbol for code,item in ALL_INSTRUMENTS.items(
            if code not in CRYPTO_INSTRUMENTS and item.tradingview_symbol}
 SYMBOLS.update(XAU='OANDA:XAUUSD',XAG='OANDA:XAGUSD',EURUSD='OANDA:EURUSD',USDCAD='OANDA:USDCAD')
 MAX_BARS = 4800
+MAX_TRAINING_BARS = 20_000
 
 
 def number(value):
@@ -33,7 +34,7 @@ def _bar(row,seconds=300):
     return dict(bar_end_ts=start+seconds,open=open_,high=high,low=low,close=close)
 
 
-def validate_reference_series(source,code,cutoff,*,runtime=False,interval='5m'):
+def validate_reference_series(source,code,cutoff,*,runtime=False,interval='5m',training=False):
     try:
         if interval not in ('5m','1m'):return 'REFERENCE_IDENTITY_INVALID'
         seconds=300 if interval=='5m' else 60
@@ -46,9 +47,17 @@ def validate_reference_series(source,code,cutoff,*,runtime=False,interval='5m'):
                 or source.get('not_broker_execution_bars') is not True
                 or source.get('canonical_execution_quote_replaced') is not False):
             return 'REFERENCE_IDENTITY_INVALID'
+        history = 'training_history' in source
+        if history:
+            if not training or runtime or interval != '5m':
+                return 'REFERENCE_TRAINING_HISTORY_ONLY'
+            from .reference_market_history import history_proof_valid
+            if not history_proof_valid(source):
+                return 'REFERENCE_HISTORY_PROOF_INVALID'
+        maximum = MAX_TRAINING_BARS if history else MAX_BARS
         bars=source.get('bars');receipt=number(source.get('received_ts'));observed=number(source.get('observed_ts'))
         started=number(source.get('request_started_ts'))
-        if (not isinstance(bars,list) or not 1<=len(bars)<=MAX_BARS
+        if (not isinstance(bars,list) or not 1<=len(bars)<=maximum
                 or source.get('source_sha256')!=fingerprint(bars) or receipt is None or observed is None
                 or started is None or not 0<started<=receipt):
             return 'REFERENCE_HASH_OR_CLOCK_INVALID'
@@ -62,6 +71,8 @@ def validate_reference_series(source,code,cutoff,*,runtime=False,interval='5m'):
             ends.append(end)
         if ends!=sorted(set(ends)) or observed!=ends[-1] or not 0<observed<=receipt:
             return 'REFERENCE_CLOCK_INVALID'
+        if history and set(ends).intersection(source['training_history']['excluded_conflict_ends']):
+            return 'REFERENCE_HISTORY_PROOF_INVALID'
         if interval=='1m' and len(ends)>1 and not any(b-a==60 for a,b in zip(ends,ends[1:])):
             return 'REFERENCE_MINUTE_CADENCE_UNAVAILABLE'
         if runtime and (receipt>cutoff or cutoff-observed>=900

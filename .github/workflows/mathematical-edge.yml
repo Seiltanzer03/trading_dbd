@@ -7,6 +7,7 @@ on:
       - 'seiltanzer/mathematical_edge*.py'
       - 'seiltanzer/edge_family_market.py'
       - 'seiltanzer/reference_market_series.py'
+      - 'seiltanzer/reference_market_history.py'
       - 'seiltanzer/data/feeds.py'
       - 'seiltanzer/ai_frozen_expert_inputs.py'
       - 'seiltanzer/binance_public_archive.py'
@@ -23,6 +24,7 @@ on:
       - 'seiltanzer/native_family_capture_projection.py'
       - 'scripts/*mathematical_edge*.py'
       - 'scripts/export_family_market_history.py'
+      - 'scripts/restore_reference_market_history.py'
       - 'scripts/production_model_consumption.py'
       - 'tests/test_production_model_consumption.py'
       - 'scripts/export_official_macro_archive.py'
@@ -55,6 +57,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: mathematical-edge-${{ github.event.pull_request.number || github.ref }}
@@ -121,6 +124,10 @@ jobs:
         env:
           SSH_PASSWORD: ${{ secrets.SSH_PASSWORD }}
         run: python -m scripts.export_official_macro_archive --password "$SSH_PASSWORD" --output "$RUNNER_TEMP/official-macro-archive.json"
+      - name: Restore previously verified reference chart history off-host
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -m scripts.restore_reference_market_history --output "$RUNNER_TEMP/reference-chart-history.json"
       - name: Refresh actual bars, fit and validate on runner
         id: math-fit
         run: |
@@ -135,6 +142,7 @@ jobs:
           fi
           python -m scripts.run_mathematical_edge --sources mathematical_sources.json \
             --refresh-sources --family-reference-sources --sources-output refreshed_sources.json \
+            --family-reference-history "$RUNNER_TEMP/reference-chart-history.json" \
             --cache-dir .math-source-cache --model-cache-dir .math-family-model-cache --source-budget-seconds 180 \
             --output mathematical_edge_latest.json "${family_args[@]}" "${macro_args[@]}"
       - name: Save per-provider market-bar cache from trusted main only
