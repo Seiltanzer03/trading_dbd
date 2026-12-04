@@ -24,17 +24,17 @@ MAX_SELECTED_BYTES = 8_000
 MAX_AGE_SEC = 8 * 60 * 60
 
 
-def _file_identity(stat):
+def source_file_identity(stat):
     return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
 @lru_cache(maxsize=4)
 def _read(path, identity):
     with Path(path).open("rb") as handle:
-        if _file_identity(os.fstat(handle.fileno())) != identity:
+        if source_file_identity(os.fstat(handle.fileno())) != identity:
             raise ValueError('SOURCE_BUNDLE_CHANGED_DURING_READ')
         raw = handle.read(MAX_BYTES + 1)
-        if _file_identity(os.fstat(handle.fileno())) != identity:
+        if source_file_identity(os.fstat(handle.fileno())) != identity:
             raise ValueError('SOURCE_BUNDLE_CHANGED_DURING_READ')
     if not raw or len(raw) > MAX_BYTES:
         raise ValueError("SOURCE_BUNDLE_EXCEEDS_BOUND")
@@ -71,7 +71,8 @@ def _load_one(engine, snapshot, expected_sha, filename):
         # must also predate the quote; neither clock is a historical release.
         if not 0 <= cutoff - max(stat.st_mtime, stat.st_ctime) <= MAX_AGE_SEC:
             raise ValueError("SOURCE_BUNDLE_FILE_STALE_OR_AFTER_SNAPSHOT")
-        payload = _read(str(path), _file_identity(stat))
+        identity = source_file_identity(stat)
+        payload = _read(str(path), identity)
         if simulated_evidence(payload, recursive=False):
             raise ValueError('SYNTHETIC_SOURCE_NOT_ADMISSIBLE')
         if (payload.get("contract_version") != CONTRACT
@@ -159,6 +160,7 @@ def _load_one(engine, snapshot, expected_sha, filename):
                      instrument=instrument, bundle_captured_ts=capture,
                      source_record_n=sum(len(records) for records in selected.values()))
         result["edge_family_sources"] = selected
+        result["source_publications"] = {filename: identity}
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
         audit["reason"] = str(exc)[:160] if isinstance(exc, ValueError) else "SOURCE_BUNDLE_UNAVAILABLE"
         result["edge_family_sources"] = {}
@@ -212,4 +214,5 @@ def load_family_source_context(engine,snapshot,expected_sha):
             available=bool(current[family].get('available')),loaded_record_n=len(merged.get(family,[])),
             reason=str(current[family].get('reason') or 'NO_ADMISSIBLE_SOURCE')[:200])
     baseline['edge_family_sources']=merged
+    baseline['source_publications'].update(runtime['source_publications'])
     return baseline
