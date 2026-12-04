@@ -194,7 +194,7 @@ def _costs_valid(row, captured, horizon):
     return True
 
 
-def _feature_reason(meta, instrument, family, captured, *, allow_global=False):
+def _feature_reason(meta, instrument, family, captured, *, allow_global=False, freshness_limit=None):
     if (not isinstance(meta, dict) or meta.get("source_verified") is not True
             or meta.get("context_only") or not isinstance(meta.get("source_id"), str) or not meta["source_id"]):
         return "FEATURE_VALUE_OR_PROVENANCE_INVALID"
@@ -206,7 +206,8 @@ def _feature_reason(meta, instrument, family, captured, *, allow_global=False):
             or (meta.get("published_at") is not None and (published is None or not 0 < published <= received))):
         return "FEATURE_POINT_IN_TIME_CLOCK_INVALID"
     age, quality = (_number(meta.get(k)) for k in ("max_age_sec", "quality"))
-    if (age is None or not 0 < age <= MAX_AGE_SEC[family] or captured - observed > age
+    maximum_age = MAX_AGE_SEC[family] if freshness_limit is None else freshness_limit
+    if (age is None or not 0 < age <= maximum_age or captured - observed > age
             or quality is None or not 0 < quality <= 1
             or not isinstance(meta.get("dependency_group"), str) or not meta["dependency_group"]):
         return "FEATURE_FRESHNESS_OR_QUALITY_INVALID"

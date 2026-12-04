@@ -55,7 +55,7 @@ def capture_market_inputs(engine, *, include_decision_metrics=True, lock_timeout
     feed = getattr(engine, "market", None)
     market = SimpleNamespace(instrument_code=getattr(feed, "instrument_code", None),
         demo=getattr(feed, "demo", False), intraday_is_offset=False,
-        intraday_ohlcv=[], intraday_source_authority={}, binance_trade_flow={}, chain=None,
+        intraday_ohlcv=[], intraday_source_authority={}, binance_trade_flow={}, metal_trade_flow={}, chain=None,
         family_reference_series=None,decision_minute_reference=None,frozen_inputs_captured_ts=None,
         treasury_context_v1=None,
         price={},daily={},correlation={},live_metric_context=None,
@@ -82,6 +82,10 @@ def capture_market_inputs(engine, *, include_decision_metrics=True, lock_timeout
             market.binance_trade_flow = _bounded_copy(getattr(feed,'binance_trade_flow',{}))
         except (ValueError,TypeError,RecursionError):
             market.flow_freeze_reason='FLOW_INPUT_FREEZE_BOUND'
+        try:
+            market.metal_trade_flow = _bounded_copy(getattr(feed, 'metal_trade_flow', {}))
+        except (ValueError, TypeError, RecursionError):
+            market.metal_flow_freeze_reason = 'METAL_FLOW_INPUT_FREEZE_BOUND'
         try:
             market.family_reference_series = _bounded_copy(getattr(feed,'family_reference_series',None))
         except (ValueError,TypeError,RecursionError):

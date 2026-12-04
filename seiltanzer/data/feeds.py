@@ -303,6 +303,8 @@ class MarketData:
         self.decision_minute_reference: dict | None = None
         self.decision_minute_reference_error: str | None = None
         self.binance_trade_flow: dict = {}
+        self.metal_trade_flow: dict = {}
+        self._metal_flow_retry_at = 0.
         self._intraday_lock = threading.RLock()
         self.intraday_is_offset: bool = False
         self.vols = {k: _status_dict() for k in VOL_INDEX_TICKERS}
@@ -378,6 +380,7 @@ class MarketData:
             self.decision_minute_reference = None
             self.decision_minute_reference_error = None
             self.binance_trade_flow = {}
+            self.metal_trade_flow = {}
             self.intraday_is_offset = False
             self.daily = {"bars": None, **_status_dict()}
             self.chain = {"metrics": None, **_status_dict()}
@@ -945,6 +948,27 @@ class MarketData:
                     # Keep any still-valid original receipt. Consumers enforce
                     # the current bar and TTL; a failed fetch cannot refresh it.
                     self.family_reference_error=type(exc).__name__
+
+    def refresh_metal_trade_flow(self) -> None:
+        import httpx
+        from ..edge_family_metal_flow import SYMBOLS, fetch_metal_flow_record
+
+        with self._intraday_lock:
+            code, revision = self.instrument_code, self._price_revision
+            if self.demo or code not in SYMBOLS or time.monotonic() < self._metal_flow_retry_at:
+                return
+        try:
+            record = fetch_metal_flow_record(code)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in {403, 418, 429, 451}:
+                with self._intraday_lock:
+                    self._metal_flow_retry_at = time.monotonic() + 3600
+            return
+        except (ValueError, httpx.RequestError):
+            return
+        with self._intraday_lock:
+            if self.instrument_code == code and self._price_revision == revision and not self.demo:
+                self.metal_trade_flow = record
 
     def refresh_decision_minute_reference(self, requested_code: str) -> None:
         """Separate actual minute inputs; never replace execution or5m model data."""

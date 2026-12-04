@@ -127,6 +127,35 @@ def verify_family_runtime(status,report,*,expected_sha,captured_ts):
         'qualified_preferences_at_capture':sorted(qualified),'final_action_selected':False}
 
 
+def verify_metal_flow_provider(report):
+    """Observe actual input availability from the serving host without a position."""
+    import httpx
+    from seiltanzer.edge_family_metal_flow import CONTRACT, SYMBOLS, fetch_metal_flow_record, live_metal_flow
+
+    matrix = report.get('family_market_models') or {}
+    observations = {}
+    for code in SYMBOLS:
+        model = (matrix.get(code) or {}).get('order_flow') or {}
+        proof = model.get('public_trade_flow_archive') or {}
+        if model.get('status') != 'TRAINED' or proof.get('contract_version') != CONTRACT:
+            observations[code] = 'TRAINED_METAL_FLOW_MODEL_UNAVAILABLE'
+            continue
+        try:
+            record = fetch_metal_flow_record(code)
+            cutoff = time.time()
+            origin = int(cutoff // 300) * 300
+            observed = live_metal_flow(record, code=code, origin=origin, cutoff=cutoff)
+            observations[code] = 'CURRENT_INPUT_VERIFIED' if observed is not None else 'CURRENT_INPUT_NOT_ADMISSIBLE'
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            observations[code] = f'PROVIDER_HTTP_{status}'
+            if status in {403, 418, 429, 451}:
+                break
+        except (ValueError, httpx.RequestError) as exc:
+            observations[code] = type(exc).__name__
+    return observations
+
+
 def verify_local(expected_sha,*,family_runtime=False):
     with urllib.request.urlopen('http://127.0.0.1:8790/api/research/mathematical-edge',timeout=6) as response:
         raw=response.read(2_100_001)
@@ -137,6 +166,7 @@ def verify_local(expected_sha,*,family_runtime=False):
     setup_coverage=verify_setup_coverage(report,expected_sha=expected_sha,captured_ts=time.time())
     print('ALL_SETUP_MODEL_COVERAGE='+json.dumps(setup_coverage),flush=True)
     if family_runtime:
+        print('METAL_FLOW_PROVIDER_STATUS='+json.dumps(verify_metal_flow_provider(report)),flush=True)
         deadline=time.monotonic()+300;last_reason='SNAPSHOT_WARMING';last_print=0.
         while time.monotonic()<deadline:
             try:
