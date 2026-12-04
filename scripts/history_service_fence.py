@@ -21,7 +21,9 @@ RUNTIME_CONTRACT = 'sqlite-history-runtime-v1'
 MAX_JOURNAL_BYTES = 65536
 MAX_MODULE_BYTES = 262144
 SQL_SECONDS = 5
-SERVICE_CHECK_ATTEMPTS = 3
+# A restarted VPS may have a cold SQLite page cache. Retry the full proof
+# with more read time, still below the ordinary systemd startup deadline.
+SERVICE_SQL_BUDGETS = (SQL_SECONDS, 15, 30)
 _RETRYABLE_CHECKS = frozenset(('AUTHORITATIVE_DATABASE_BUSY',
                                'HOT_HISTORY_STATE_CHECK_TIMEOUT',
                                'JSON_PAYLOAD_STORAGE_CHECK_TIMEOUT'))
@@ -155,7 +157,8 @@ def _retryable_sqlite(exc):
         ('database table is locked', 'database schema is locked'))
 
 
-def check_start(database, application_root, *, guard=None, journal=None,json_epoch=None):
+def check_start(database, application_root, *, guard=None, journal=None, json_epoch=None,
+                sql_seconds=SQL_SECONDS):
     """Return a bounded safe startup decision, without importing the application."""
     database, app_root = Path(database), Path(application_root)
     guard = Path(guard) if guard is not None else database.parent/'cutover.active'
@@ -186,7 +189,7 @@ def check_start(database, application_root, *, guard=None, journal=None,json_epo
         conn.execute('PRAGMA trusted_schema=OFF')
         conn.execute('PRAGMA query_only=ON')
         conn.execute('PRAGMA cache_size=-2048')
-        deadline = time.monotonic()+SQL_SECONDS
+        deadline = time.monotonic() + sql_seconds
         conn.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
         payload_entry = conn.execute('SELECT type FROM sqlite_schema WHERE name=?',('json_feature_payload_storage',)).fetchone()
         if payload_entry is not None:
@@ -268,11 +271,11 @@ def main():
     parser.add_argument('--retry-transient', action='store_true',
                         help='Repeat only interrupted or busy read-only startup checks')
     args = parser.parse_args()
-    attempts = SERVICE_CHECK_ATTEMPTS if args.retry_transient else 1
-    for attempt in range(1, attempts + 1):
+    budgets = SERVICE_SQL_BUDGETS if args.retry_transient else (SQL_SECONDS,)
+    for attempt, sql_seconds in enumerate(budgets, start=1):
         result = check_start(args.database, args.application_root,
-                             guard=args.guard, journal=args.journal)
-        if result['reason'] not in _RETRYABLE_CHECKS or attempt == attempts:
+                             guard=args.guard, journal=args.journal, sql_seconds=sql_seconds)
+        if result['reason'] not in _RETRYABLE_CHECKS or attempt == len(budgets):
             break
         print(json.dumps({**result, 'retry_attempt': attempt}, sort_keys=True), flush=True)
         time.sleep(1)
