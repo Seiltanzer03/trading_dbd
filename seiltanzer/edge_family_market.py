@@ -276,7 +276,7 @@ def _fit_family(code, family, bars, captured, horizons, related, history, source
 
 def train_market_families(sources, captured, *, horizons=SEARCH_HORIZONS, feature_history=None,
                          macro_archive=None, related_sources=None, family_target_sources=None,
-                         metal_flow_sources=None):
+                         futures_flow_sources=None):
     if number(captured) is None or captured <= 0 or not horizons or any(h not in SEARCH_HORIZONS for h in horizons):
         raise ValueError('INVALID_CAPTURE_OR_HORIZON')
     if not isinstance(sources, list) or len(sources) > 32:
@@ -297,7 +297,7 @@ def train_market_families(sources, captured, *, horizons=SEARCH_HORIZONS, featur
             duplicates.add(code)
         indexed[code] = source
     from .reference_market_series import validate_reference_series, PROVIDER, CONTRACT as REFERENCE_CONTRACT
-    metal_flow_sources = metal_flow_sources if isinstance(metal_flow_sources, dict) else {}
+    futures_flow_sources = futures_flow_sources if isinstance(futures_flow_sources, dict) else {}
     references, reference_duplicates = {}, set()
     if family_target_sources is not None:
         if not isinstance(family_target_sources,list) or len(family_target_sources)>10:
@@ -349,9 +349,9 @@ def train_market_families(sources, captured, *, horizons=SEARCH_HORIZONS, featur
                     from .edge_family_trade_flow import fit_trade_flow
                     rows[family]=fit_trade_flow(code,bars,captured,horizons,source,provenance)
                     continue
-                if family == 'order_flow' and source['provider'] == PROVIDER and isinstance(metal_flow_sources.get(code), dict):
-                    from .edge_family_metal_flow import fit_metal_flow
-                    rows[family] = fit_metal_flow(code, bars, captured, horizons, metal_flow_sources[code], provenance)
+                if family == 'order_flow' and source['provider'] == PROVIDER and isinstance(futures_flow_sources.get(code), dict):
+                    from .edge_family_futures_flow import fit_futures_flow
+                    rows[family] = fit_futures_flow(code, bars, captured, horizons, futures_flow_sources[code], provenance)
                     continue
                 if family in {'macro','event'} and macro_archive is not None:
                     selection=(_fit_family(code,family,bars,captured,horizons,related,observations,provenance,
@@ -476,11 +476,11 @@ def _model_reason(model, code, family, cutoff):
             if family!='macro' or not archive_model_provenance_valid(model,trained):
                 return 'MARKET_MACRO_ARCHIVE_PROVENANCE_INVALID'
         if 'public_trade_flow_archive' in model or (family=='order_flow' and model.get('features_are_captured_receipts') is False):
-            from .edge_family_metal_flow import CONTRACT as METAL_FLOW_CONTRACT
+            from .edge_family_futures_flow import CONTRACT as FUTURES_FLOW_CONTRACT
             flow_archive = model.get('public_trade_flow_archive')
-            metal = isinstance(flow_archive, dict) and flow_archive.get('contract_version') == METAL_FLOW_CONTRACT
-            if metal:
-                from .edge_family_metal_flow import archive_provenance_valid
+            futures = isinstance(flow_archive, dict) and flow_archive.get('contract_version') == FUTURES_FLOW_CONTRACT
+            if futures:
+                from .edge_family_futures_flow import archive_provenance_valid
             else:
                 from .edge_family_trade_flow import archive_provenance_valid
             if family!='order_flow' or not archive_provenance_valid(model,code,cutoff):
@@ -728,10 +728,10 @@ def attach_market_family_context(engine, snapshot):
         else:
             features, proof = facts[family]['features'], facts[family]['feature_provenance']
             if family=='order_flow' and 'public_trade_flow_archive' in model:
-                from .edge_family_metal_flow import CONTRACT as METAL_FLOW_CONTRACT, live_metal_flow
-                if model['public_trade_flow_archive']['contract_version'] == METAL_FLOW_CONTRACT:
-                    flow = live_metal_flow(getattr(feed, 'metal_trade_flow', None), code=code, cutoff=cutoff, origin=origin)
-                    flow_reason = 'ACTUAL_LAGGED_METAL_FUTURES_TAKER_FLOW_UNAVAILABLE'
+                from .edge_family_futures_flow import CONTRACT as FUTURES_FLOW_CONTRACT, live_futures_flow
+                if model['public_trade_flow_archive']['contract_version'] == FUTURES_FLOW_CONTRACT:
+                    flow = live_futures_flow(getattr(feed, 'futures_trade_flow', None), code=code, cutoff=cutoff, origin=origin)
+                    flow_reason = 'ACTUAL_LAGGED_FUTURES_TAKER_FLOW_UNAVAILABLE'
                 else:
                     from .edge_family_trade_flow import live_flow_observation
                     flow = live_flow_observation(getattr(feed, 'binance_trade_flow', None), code=code, cutoff=cutoff, origin=origin)
@@ -826,14 +826,14 @@ def market_family_evidence(snapshot, families):
                 row['forecast_rejections'].append({'reason':reason});continue
         features, proof = item.get('features'), item.get('feature_provenance')
         origin = number(item.get('forecast_origin_ts'))
-        from .edge_family_metal_flow import CONTRACT as METAL_FLOW_CONTRACT, MAX_AGE as METAL_FLOW_MAX_AGE, live_proof_matches
-        is_metal_flow = (model.get('public_trade_flow_archive') or {}).get('contract_version') == METAL_FLOW_CONTRACT
+        from .edge_family_futures_flow import CONTRACT as FUTURES_FLOW_CONTRACT, MAX_AGE as FUTURES_FLOW_MAX_AGE, live_proof_matches
+        is_futures_flow = (model.get('public_trade_flow_archive') or {}).get('contract_version') == FUTURES_FLOW_CONTRACT
         if (not isinstance(features, dict) or not isinstance(proof, dict) or not 1 <= len(features) <= 16
                 or origin is None or origin != math.floor(cutoff/300)*300
                 or any(number(v) is None or _feature_reason(proof.get(n), code, family, cutoff,
                     allow_global=family in {'macro', 'event'},
-                    freshness_limit=METAL_FLOW_MAX_AGE if is_metal_flow else None) is not None
-                    or (is_metal_flow and not live_proof_matches(proof.get(n), code=code, cutoff=cutoff, origin=origin))
+                    freshness_limit=FUTURES_FLOW_MAX_AGE if is_futures_flow else None) is not None
+                    or (is_futures_flow and not live_proof_matches(proof.get(n), code=code, cutoff=cutoff, origin=origin))
                     for n,v in features.items())):
             row['forecast_rejections'].append({'reason': 'MARKET_FEATURE_CLOCK_OR_PROVENANCE_INVALID'}); continue
         if family == 'session' and features != session_features(code, origin):

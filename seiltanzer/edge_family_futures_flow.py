@@ -1,4 +1,4 @@
-"""Observed trade flow from configured metal futures proxy instruments."""
+"""Observed trade flow from configured futures proxy instruments."""
 
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -13,9 +13,9 @@ from .binance_public_archive import _download, parse_archive, MAX_ZIP_BYTES
 from .mathematical_edge import fingerprint, number
 from .real_input_integrity import simulated_evidence
 
-SYMBOLS = {'XAU': 'XAUUSDT', 'XAG': 'XAGUSDT'}
+SYMBOLS = {'NAS100': 'QQQUSDT', 'SP500': 'SPYUSDT', 'XAU': 'XAUUSDT', 'XAG': 'XAGUSDT'}
 PROVIDER = 'Binance USD-M'
-CONTRACT = 'binance-usdm-metal-flow-response-v1'
+CONTRACT = 'binance-usdm-futures-flow-response-v1'
 BASE = 'https://data.binance.vision/data/futures/um/monthly/klines'
 NAMES = ('flow.futures_log_quote_volume', 'flow.futures_log_trades', 'flow.futures_taker_share')
 LAG = 300
@@ -30,7 +30,7 @@ def _features(quote, count, buy):
     return dict(zip(NAMES, (math.log1p(quote), math.log1p(count), buy / quote)))
 
 
-def fetch_metal_flow_record(code):
+def fetch_futures_flow_record(code):
     """Fetch a small current window. Original response clocks are retained."""
     import httpx
 
@@ -43,12 +43,12 @@ def fetch_metal_flow_record(code):
         for chunk in response.iter_bytes():
             body.extend(chunk)
             if len(body) > 8192:
-                raise ValueError('METAL_FLOW_RESPONSE_EXCEEDS_BOUND')
+                raise ValueError('FUTURES_FLOW_RESPONSE_EXCEEDS_BOUND')
     return {'provider': PROVIDER, 'symbol': symbol,
             'received_ts': time.time(), 'rows': json.loads(body)}
 
 
-def live_metal_flow(record, *, code, cutoff, origin):
+def live_futures_flow(record, *, code, cutoff, origin):
     symbol = SYMBOLS.get(code)
     if (symbol is None or not isinstance(record, dict) or simulated_evidence(record)
             or record.get('provider') != PROVIDER or record.get('symbol') != symbol
@@ -140,7 +140,7 @@ def archive_provenance_valid(model, code, cutoff):
                     for head in (model.get('heads') or {}).values() if 'head' in head))
 
 
-def collect_metal_flow_history(captured, budget_seconds):
+def collect_futures_flow_history(captured, budget_seconds):
     """Read at most two archived months per configured symbol on the runner."""
     import httpx
     from .mathematical_edge_sources import RequestBudget
@@ -176,19 +176,19 @@ def collect_metal_flow_history(captured, budget_seconds):
     return report, errors
 
 
-def fit_metal_flow(code, bars, captured, horizons, archive, provenance):
+def fit_futures_flow(code, bars, captured, horizons, archive, provenance):
     from .edge_family_market import market_dataset, _fit_family
 
     proof, history = archive.get('proof'), archive.get('history')
     if (not _verified_archive(proof, SYMBOLS.get(code), time.time())
             or not isinstance(history, list) or not 1 <= len(history) <= 20_000
             or fingerprint(history) != proof['trade_flow_sha256']):
-        return dict(status='HISTORICAL_FEATURES_UNAVAILABLE', reason='METAL_FLOW_ARCHIVE_INVALID', forecast=None)
+        return dict(status='HISTORICAL_FEATURES_UNAVAILABLE', reason='FUTURES_FLOW_ARCHIVE_INVALID', forecast=None)
     inputs = {}
     for row in history:
         stamp = number(row.get('bar_end_ts')) if isinstance(row, dict) else None
         if stamp is None or not 0 < stamp <= captured or stamp % 300 or stamp in inputs or simulated_evidence(row):
-            return dict(status='HISTORICAL_FEATURES_UNAVAILABLE', reason='METAL_FLOW_ARCHIVE_CLOCK_INVALID', forecast=None)
+            return dict(status='HISTORICAL_FEATURES_UNAVAILABLE', reason='FUTURES_FLOW_ARCHIVE_CLOCK_INVALID', forecast=None)
         inputs[stamp] = _features(row.get('quote_asset_volume'), row.get('trades'), row.get('taker_buy_quote_volume'))
     datasets = {}
     for horizon in horizons:
