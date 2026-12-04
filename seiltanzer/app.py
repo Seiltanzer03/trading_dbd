@@ -345,11 +345,11 @@ def _decision_input_block(snapshot):
     return None
 
 
-def _attach_family_source_bundle(engine, snapshot: dict) -> None:
+def _attach_family_source_bundle(engine, snapshot: dict) -> dict[str, tuple]:
     """Merge bounded local source facts without replacing existing T0 records."""
     from .ai_frozen_expert_inputs import expert_inputs_frozen
     if expert_inputs_frozen(snapshot):
-        return
+        return {}
     from .edge_family_source_runtime import load_family_source_context
     from .runtime_git_identity import runtime_git_sha
     loaded = load_family_source_context(engine, snapshot, expected_sha=runtime_git_sha())
@@ -357,14 +357,14 @@ def _attach_family_source_bundle(engine, snapshot: dict) -> None:
     snapshot["edge_family_source_bundle_audit"] = audit
     incoming = loaded.get("edge_family_sources") or {}
     if not incoming:
-        return
+        return loaded.get("source_publications", {})
     existing = snapshot.get("edge_family_sources")
     if existing is None:
         existing = {}
         snapshot["edge_family_sources"] = existing
     if not isinstance(existing, dict):
         audit["existing_sources_preserved_unmergeable"] = True
-        return
+        return {}
     skipped = []
     for family, records in incoming.items():
         prior = existing.get(family)
@@ -389,6 +389,7 @@ def _attach_family_source_bundle(engine, snapshot: dict) -> None:
         existing[family] = merged
     if skipped:
         audit["existing_families_preserved_unmergeable"] = skipped[:8]
+    return loaded.get("source_publications", {})
 
 
 def _refresh_intraday_archive(engine) -> None:

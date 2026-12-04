@@ -1,6 +1,8 @@
 import asyncio
+import json
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -95,6 +97,71 @@ def test_materializer_returns_same_review_without_periodic_heavy_rebuild():
     assert result["next_review_trigger"]["upper_price"] == 102.5
     assert mat.status()["periodic_heavy_recompute"] is False
     assert mat.status()["ready"] is True
+
+
+@pytest.mark.parametrize("publication_timing", ["before_capture", "after_capture", "after_read"])
+def test_family_source_publication_only_invalidates_when_not_frozen(
+    tmp_path, monkeypatch, publication_timing,
+):
+    from seiltanzer import edge_family_market
+    from seiltanzer.edge_family_source_runtime import CONTRACT, POLICY, PUBLICATION
+
+    engine = FakeEngine()
+    engine.settings = SimpleNamespace(data_dir=tmp_path)
+    sha = "a" * 40
+    monkeypatch.setattr("seiltanzer.runtime_git_identity.runtime_git_sha", lambda: sha)
+    research = tmp_path / "research"
+    research.mkdir()
+    path = research / "edge_family_sources_runtime.json"
+
+    def publish(source_id):
+        now = time.time()
+        source = {
+            "source_id": source_id, "source_verified": True, "instrument": "BTCUSD",
+            "observed_ts": now - 5, "received_ts": now - 4, "quality": 0.8,
+            "linked_returns": [{"leader": "ETHUSD", "start_ts": now - 305,
+                                "end_ts": now - 5, "start_price": 100, "end_price": 101}],
+        }
+        staged = research / "staged.json"
+        staged.write_text(json.dumps({
+            "contract_version": CONTRACT, "edge_policy": POLICY,
+            "production_authority": False, "publication_contract_version": PUBLICATION,
+            "published_for_sha": sha, "captured_ts": now - 3,
+            "instruments": {"BTCUSD": {"edge_family_sources": {"intermarket": [source]}}},
+        }))
+        staged.replace(path)
+
+    consumed = []
+
+    def attach_context(_engine, row):
+        records = row.get("edge_family_sources", {}).get("intermarket", [])
+        consumed.extend(record["source_id"] for record in records)
+        if publication_timing == "after_read":
+            publish("after-read")
+
+    monkeypatch.setattr(edge_family_market, "attach_market_family_context", attach_context)
+
+    def builder(_engine):
+        if publication_timing != "after_capture":
+            publish("during-build")
+        row = {**snapshot(), "strategy": {"instrument": "BTCUSD"}}
+        if publication_timing == "after_capture":
+            row["captured_ts"] -= 1
+            publish("after-capture")
+        return row
+
+    publish("initial")
+    mat = AISnapshotMaterializer(engine, builder, startup_delay_sec=0)
+    mat._build_once()
+
+    if publication_timing == "before_capture":
+        assert consumed == ["during-build"]
+        assert mat.cached_build_snapshot(engine)["trade_id"] == 1
+    else:
+        assert consumed == (["during-build"] if publication_timing == "after_read" else [])
+        with pytest.raises(SnapshotNotReady, match="AI_SNAPSHOT_WARMING") as error:
+            mat.cached_build_snapshot(engine)
+        assert error.value.status["reason"] == "EXPERT_PUBLICATION_CHANGED"
 
 
 def test_price_move_0_15r_invalidates_and_requests_refresh():

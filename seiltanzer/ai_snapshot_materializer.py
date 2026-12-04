@@ -437,8 +437,8 @@ class AISnapshotMaterializer:
             self._build_phase_ms = {}
         try:
             from .ai_frozen_expert_inputs import freeze_expert_inputs, publication_marker, completed_bar_marker, merge_completed_bar_marker, capture_market_inputs
-            # A publication arriving during the heavy builder must trigger a
-            # new review, not be mistaken for the inputs that builder consumed.
+            # Start with the visible generation. The late source reader can
+            # advance its entries using the identities it actually admitted.
             baseline_publication = publication_marker(self.engine)
             baseline_completed_bar = merge_completed_bar_marker(
                 self._baseline_completed_bar,completed_bar_marker(self.engine))
@@ -465,7 +465,13 @@ class AISnapshotMaterializer:
             ):
                 raise RuntimeError("BUILT_SNAPSHOT_TRADE_MISMATCH_OR_UNAVAILABLE")
             with self._measure_build_phase("freeze_expert_inputs"):
-                freeze_expert_inputs(self.engine, snapshot, market_inputs=market_inputs)
+                source_publications = freeze_expert_inputs(
+                    self.engine, snapshot, market_inputs=market_inputs)
+                if baseline_publication is not None and source_publications:
+                    baseline_publication = tuple(
+                        (name, *source_publications.get(name, identity))
+                        for name, *identity in baseline_publication
+                    )
                 from .edge_family_market import family_runtime_status
                 family_status=family_runtime_status(snapshot)
             if (family_status.get('available_forecasts_at_capture')==0 and any(

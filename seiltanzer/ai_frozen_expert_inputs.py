@@ -148,13 +148,14 @@ def publication_marker(engine):
     data_dir = getattr(getattr(engine, "settings", None), "data_dir", None)
     if not data_dir:
         return None
+    from .edge_family_source_runtime import source_file_identity
     result = []
     for name in ("mathematical_edge_latest.json", "edge_family_sources_latest.json",'edge_family_sources_runtime.json',
                  'active_ml_latest.json',*[f'active_structured_{h}m_latest.json'
                                            for h in (15,30,60,120,240)]):
         try:
             stat = (Path(data_dir)/"research"/name).stat()
-            result.append((name, stat.st_ino, stat.st_size, stat.st_mtime_ns))
+            result.append((name, *source_file_identity(stat)))
         except OSError:
             result.append((name, None))
     lifecycle=getattr(getattr(engine,'short_horizon',None),'_llm_edge_decision_marker',None)
@@ -208,12 +209,12 @@ def completed_bar_advanced(previous,current):
                for i in (1,2))
 
 
-def freeze_expert_inputs(engine, snapshot: dict, *, market_inputs=None) -> None:
+def freeze_expert_inputs(engine, snapshot: dict, *, market_inputs=None) -> dict[str, tuple]:
     if expert_inputs_frozen(snapshot):
-        return
+        return {}
     # Legacy minimal callers have no local publication root.
     if not getattr(getattr(engine, "settings", None), "data_dir", None):
-        return
+        return {}
     market_inputs = market_inputs if market_inputs is not None else capture_market_inputs(engine)
     current=getattr(market_inputs.market,'live_metric_context',None)
     if isinstance(current,dict):
@@ -224,7 +225,7 @@ def freeze_expert_inputs(engine, snapshot: dict, *, market_inputs=None) -> None:
     from .edge_family_market import attach_market_family_context
     from .ai_verdict_budget_bridge import enforce_public_snapshot_budget
 
-    _attach_family_source_bundle(engine, snapshot)
+    source_publications = _attach_family_source_bundle(engine, snapshot)
     treasury = getattr(market_inputs.market, 'treasury_context_v1', None)
     if isinstance(treasury, dict):
         snapshot['treasury_context_v1'] = _bounded_copy(treasury, budget=[2000, 16384])
@@ -251,3 +252,4 @@ def freeze_expert_inputs(engine, snapshot: dict, *, market_inputs=None) -> None:
     snapshot["frozen_expert_inputs"] = {"version": VERSION,
                                         "captured_ts": snapshot["captured_ts"]}
     enforce_public_snapshot_budget(snapshot)
+    return source_publications
