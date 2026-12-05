@@ -177,6 +177,21 @@ def test_runtime_refresh_uses_existing_official_history_adapter_and_t0_is_networ
     assert status["yahoo_rates_allowed"] is False
 
 
+def test_curve_receipt_cannot_be_used_between_request_start_and_response() -> None:
+    started_at = _ts(2026, 8, 22, 1)
+    clock = [started_at]
+
+    def fetch(_start_ts: float, _end_ts: float) -> list[TreasuryDailyRate]:
+        clock[0] += 30
+        return [_observation(21, 4.2, 4.6)]
+
+    runtime = TreasuryLiveRuntime(fetch_rates=fetch, now=lambda: clock[0])
+    assert runtime.refresh() is True
+    assert runtime.context_at(started_at + 10)["reason"] == "TREASURY_FETCH_AFTER_T0"
+    assert runtime.context_at(started_at + 40)["available"] is True
+    assert runtime.status()["fetched_at"] == started_at + 30
+
+
 def test_collector_failure_preserves_only_bounded_last_success() -> None:
     now = _ts(2026, 8, 22, 1)
     attempts = 0
