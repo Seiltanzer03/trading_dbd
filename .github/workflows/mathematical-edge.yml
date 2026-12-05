@@ -18,6 +18,7 @@ on:
       - 'seiltanzer/edge_family_futures_flow.py'
       - 'seiltanzer/edge_family_option_interest.py'
       - 'seiltanzer/edge_family_treasury_factors.py'
+      - 'seiltanzer/edge_family_treasury_macro.py'
       - 'seiltanzer/edge_family_model_retention.py'
       - 'seiltanzer/edge_family_macro_archive.py'
       - 'seiltanzer/macro_historical_offhost_bundle.py'

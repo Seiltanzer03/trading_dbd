@@ -30,6 +30,7 @@ MAX_CURRENT_RESEARCH_OUTPUT_BYTES = 32 * 1024**3
 COPY_SECONDS = 300
 MERGE_SECONDS = 30
 MAX_SECONDS = 1800
+RESEARCH_FINAL_VERIFICATION_SECONDS = 600
 CURRENT_CONTRACT = 'sqlite-history-current-union-v1'
 MUTABLE_OUTCOME_COLUMNS = frozenset((
     'resolution_status', 'resolved_ts', 'outcome_json', 'calendar_elapsed',
@@ -209,6 +210,7 @@ def _hydrate(source, destination, *, source_receipt, catalog_bytes, client, curr
     maximum = min(output_cap, catalog_maximum + before['size']) if current else catalog_maximum
     rollback_budget = 0 if research_output else maximum
     deadline = time.monotonic() + MAX_SECONDS
+    phase = 'reconstruction'
     _check(deadline, destination.parent,
            needed=archive.RESERVE_BYTES + maximum + rollback_budget + 3*archive.MAX_BYTES)
     fd, name = tempfile.mkstemp(prefix='.history-union-', suffix='.sqlite3', dir=destination.parent)
@@ -318,6 +320,13 @@ def _hydrate(source, destination, *, source_receipt, catalog_bytes, client, curr
             verify_full_tables(conn, catalog, post_catalog_proofs=post_catalog_proofs)
         history_state.consume_history_state(conn)
         conn.commit()
+        if research_output:
+            # Reconstruction must finish under its original limit. The
+            # disposable runner output still needs two complete integrity
+            # checks and a file hash before it can be published.
+            _check(deadline, destination.parent)
+            deadline = time.monotonic() + RESEARCH_FINAL_VERIFICATION_SECONDS
+            phase = 'final verification'
         if conn.execute('PRAGMA quick_check').fetchone() != ('ok',):
             raise ValueError('Hydrated SQLite quick_check failed')
         if conn.execute('PRAGMA foreign_key_check').fetchone() is not None:
@@ -349,6 +358,8 @@ def _hydrate(source, destination, *, source_receipt, catalog_bytes, client, curr
                     verified_local_file=archive._identity(destination),
                     production_authority=False, data_retirement_authorized=False)
     except sqlite3.OperationalError as exc:
+        if getattr(exc, 'sqlite_errorcode', None) == sqlite3.SQLITE_INTERRUPT and time.monotonic() >= deadline:
+            raise ValueError(f'History union deadline exhausted during {phase}') from exc
         if getattr(exc, 'sqlite_errorcode', None) == sqlite3.SQLITE_FULL:
             raise ValueError(
                 f'History union SQLite capacity failure: output_bound_bytes={maximum} '

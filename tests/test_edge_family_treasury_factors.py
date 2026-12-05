@@ -1,5 +1,6 @@
 """Recorded interest-rate factors are not broker rollover charges."""
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib
 import importlib.util
@@ -75,6 +76,81 @@ def test_runtime_adapter_derives_identical_factors_and_requires_trained_model_fo
     assert family['features'] == helper()(treasury(),code='NAS100',cutoff=T0)['features']
     assert family['forecast_available'] is False
     assert result['components'] == []
+
+
+def _archive_files(first_ts, last_ts, received_at):
+    from seiltanzer.edge_discovery.rates import treasury_month_url
+
+    start = datetime.fromtimestamp(first_ts, timezone.utc).date()
+    end = datetime.fromtimestamp(last_ts, timezone.utc).date()
+    months = {}
+    for i in range((end-start).days+1):
+        day = start + timedelta(days=i)
+        months.setdefault(day.strftime('%Y%m'), []).append(
+            f'{day:%m/%d/%Y},{3 + i/100},{4 + (i % 4)/100}\n')
+    return [
+        {'month': month, 'url': treasury_month_url(month), 'received_at': received_at,
+         'csv': csv, 'sha256': hashlib.sha256(csv.encode()).hexdigest()}
+        for month, rows in months.items()
+        for csv in ['Date,2 Yr,10 Yr\n' + ''.join(rows)]
+    ]
+
+
+def test_treasury_archive_does_not_backdate_daily_values_or_actual_receipts():
+    from seiltanzer.edge_family_treasury_macro import _dataset, verified_treasury_archive
+    from test_family_reference_market import reference_window
+
+    cutoff = T0 + 5
+    bars = reference_window(-1000, 0)['bars']
+    first = bars[0]['bar_end_ts']
+    records = _archive_files(first, cutoff, cutoff + 100)
+    with pytest.raises(ValueError, match='IDENTITY'):
+        verified_treasury_archive(records, received_by=cutoff)
+    rates, files = verified_treasury_archive(records, received_by=cutoff + 100)
+    data = _dataset('NAS100', bars, cutoff, 15, rates)
+    assert data['times'][0] >= rates[0].asof == rates[0].source_date_ts + 86400
+    assert files[0]['received_at'] == cutoff + 100
+    assert all(len(group) == 1 and group[0].startswith('treasury-date:') for group in data['groups'])
+    records[0]['csv'] += '\n'
+    with pytest.raises(ValueError, match='DIGEST'):
+        verified_treasury_archive(records, received_by=cutoff + 100)
+
+
+def test_treasury_macro_reference_forecast_requires_the_same_fresh_curve_receipt(tmp_path, monkeypatch):
+    from seiltanzer.edge_family_adapters import build_edge_family_evidence
+    from seiltanzer.edge_family_market import attach_market_family_context, train_market_families, unpack_market_context
+    from seiltanzer.edge_family_treasury_macro import FEATURES, verified_treasury_archive
+    from test_edge_family_market import runtime, source
+    from test_family_reference_market import reference_source, reference_window
+
+    engine, snapshot, report, path = runtime(tmp_path, monkeypatch)
+    reference = reference_window(-4400, 0)
+    reference.update(received_ts=T0, request_started_ts=T0)
+    records = _archive_files(reference['bars'][0]['bar_end_ts'], T0, T0)
+    archive = verified_treasury_archive(records, received_by=T0)
+    matrix = train_market_families([source()], T0, horizons=(15,),
+        family_target_sources=[reference], treasury_archive=archive)
+    model = matrix['NAS100']['macro']
+    assert model['status'] == 'TRAINED'
+    assert model['source']['ticker'] == 'OANDA:NAS100USD'
+    report['family_market_models'] = matrix
+    path.write_text(json.dumps(report))
+    engine.market.family_reference_series = reference_source()
+    engine.market.intraday_ohlcv = []
+    engine.market.intraday_source_authority = {}
+    snapshot['treasury_context_v1'] = treasury()
+    attach_market_family_context(engine, snapshot)
+    context = unpack_market_context(snapshot['edge_family_market_context'])
+    assert set(context['families']['macro']['features']) == set(FEATURES)
+    current = build_edge_family_evidence(snapshot)['families']['macro']
+    assert current['forecast_available'] is True
+    assert 'official_us_treasury_daily_curve' in current['evidence_family_ids']
+
+    snapshot['treasury_context_v1']['stale'] = True
+    assert build_edge_family_evidence(snapshot)['families']['macro']['forecast_available'] is False
+    attach_market_family_context(engine, snapshot)
+    row = build_edge_family_evidence(snapshot)['families']['macro']
+    assert row['reason'] == 'CURRENT_OFFICIAL_TREASURY_CURVE_UNAVAILABLE'
 
 
 def captured_curve(code='NAS100',recorded=T0-90,block=None):

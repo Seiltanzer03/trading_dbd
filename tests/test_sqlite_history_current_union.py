@@ -145,6 +145,47 @@ def test_research_union_fits_without_a_second_output_sized_journal(tmp_path, mon
     assert identity(hot) == proof['verified_local_file']
 
 
+@pytest.mark.parametrize(('research_output', 'verification_seconds', 'publish'), [
+    (False, 3, False), (True, 3, True), (True, 7, False),
+])
+def test_offhost_final_checks_have_a_bounded_separate_budget(
+        tmp_path, monkeypatch, research_output, verification_seconds, publish):
+    _, hot, result, raw, client = _hot(tmp_path)
+    proof = _current_proof(hot, result)
+    output = tmp_path / 'verified.sqlite3'
+    clock = [0.]
+    checked = []
+    connect = sqlite3.connect
+
+    class StagingConnection(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql == 'PRAGMA quick_check':
+                clock[0] += verification_seconds
+            if sql in ('PRAGMA quick_check', 'PRAGMA foreign_key_check'):
+                checked.append(sql)
+            return super().execute(sql, *args)
+
+    def staging_connect(database, *args, **kwargs):
+        if Path(database).name.startswith('.history-union-'):
+            kwargs['factory'] = StagingConnection
+        return connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(union, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(union, 'MAX_SECONDS', 2)
+    monkeypatch.setattr(union, 'RESEARCH_FINAL_VERIFICATION_SECONDS', 5)
+    monkeypatch.setattr(union.sqlite3, 'connect', staging_connect)
+    kwargs = dict(source_receipt=proof, catalog_bytes=raw, client=client, research_output=research_output)
+    if publish:
+        result = union.hydrate_current_snapshot(hot, output, **kwargs)
+        assert result['database_sha256'] == hashlib.sha256(output.read_bytes()).hexdigest()
+        assert checked == ['PRAGMA quick_check', 'PRAGMA foreign_key_check']
+    else:
+        with pytest.raises(ValueError, match='deadline exhausted'):
+            union.hydrate_current_snapshot(hot, output, **kwargs)
+        assert not output.exists()
+    assert identity(hot) == proof['verified_local_file']
+
+
 @pytest.mark.parametrize('field,value', [('payload', 'rewritten-input'),
                                        ('symbol', 'WRONG'),
                                        ('observation_id', 'different-capture')])

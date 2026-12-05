@@ -276,7 +276,7 @@ def _fit_family(code, family, bars, captured, horizons, related, history, source
 
 def train_market_families(sources, captured, *, horizons=SEARCH_HORIZONS, feature_history=None,
                          macro_archive=None, related_sources=None, family_target_sources=None,
-                         futures_flow_sources=None):
+                          futures_flow_sources=None, treasury_archive=None):
     if number(captured) is None or captured <= 0 or not horizons or any(h not in SEARCH_HORIZONS for h in horizons):
         raise ValueError('INVALID_CAPTURE_OR_HORIZON')
     if not isinstance(sources, list) or len(sources) > 32:
@@ -297,6 +297,7 @@ def train_market_families(sources, captured, *, horizons=SEARCH_HORIZONS, featur
             duplicates.add(code)
         indexed[code] = source
     from .reference_market_series import validate_reference_series, PROVIDER, CONTRACT as REFERENCE_CONTRACT
+    from .edge_family_treasury_macro import INSTRUMENTS as TREASURY_MACRO_INSTRUMENTS, fit_treasury_macro
     futures_flow_sources = futures_flow_sources if isinstance(futures_flow_sources, dict) else {}
     references, reference_duplicates = {}, set()
     if family_target_sources is not None:
@@ -353,7 +354,9 @@ def train_market_families(sources, captured, *, horizons=SEARCH_HORIZONS, featur
                     from .edge_family_futures_flow import fit_futures_flow
                     rows[family] = fit_futures_flow(code, bars, captured, horizons, futures_flow_sources[code], provenance)
                     continue
-                if family in {'macro','event'} and macro_archive is not None:
+                use_treasury = (family == 'macro' and treasury_archive is not None
+                    and code in TREASURY_MACRO_INSTRUMENTS and source['provider'] == PROVIDER)
+                if family in {'macro','event'} and (macro_archive is not None or use_treasury):
                     selection=(_fit_family(code,family,bars,captured,horizons,related,observations,provenance,
                         pretest_selection_only=True) if observations is not None else None)
                     # Freeze native vs public-archive features from pretest
@@ -361,7 +364,13 @@ def train_market_families(sources, captured, *, horizons=SEARCH_HORIZONS, featur
                     # the feature contract after observing its outcomes.
                     if selection is not None and selection['status']=='PRETEST_SELECTED':
                         rows[family]=_fit_family(code,family,bars,captured,horizons,related,observations,provenance)
-                    else:
+                        continue
+                    if use_treasury:
+                        fitted = fit_treasury_macro(code, bars, captured, horizons, treasury_archive, provenance)
+                        if fitted is not None:
+                            rows[family] = fitted
+                            continue
+                    if macro_archive is not None:
                         if family=='macro':
                             from .edge_family_macro_archive import fit_archive_macro
                             rows[family]=fit_archive_macro(code,bars,captured,horizons,macro_archive,provenance)
@@ -369,7 +378,7 @@ def train_market_families(sources, captured, *, horizons=SEARCH_HORIZONS, featur
                             from .edge_family_event_archive import fit_archive_events
                             rows[family]=fit_archive_events(code,bars,captured,horizons,macro_archive,provenance,
                                 target_source=source)
-                    continue
+                        continue
                 if family not in {'session', 'intermarket'} and observations is None:
                     rows[family] = {'status': 'HISTORICAL_FEATURES_UNAVAILABLE',
                                     'reason': 'CAPTURED_' + family.upper() + '_FEATURE_HISTORY_MISSING', 'forecast': None}
@@ -471,7 +480,11 @@ def _model_reason(model, code, family, cutoff):
         trained, end = number(model.get('trained_at')), number(model.get('training_cutoff'))
         if trained is None or end is None or not 0 < end <= trained <= cutoff or cutoff-end >= 90*86400:
             return 'MARKET_MODEL_CLOCK_OR_AGE_INVALID'
-        if 'official_macro_archive' in model or (family=='macro' and model.get('features_are_captured_receipts') is False):
+        if 'treasury_macro_archive' in model:
+            from .edge_family_treasury_macro import archive_provenance_valid
+            if family != 'macro' or 'official_macro_archive' in model or not archive_provenance_valid(model, code, cutoff):
+                return 'MARKET_TREASURY_ARCHIVE_PROVENANCE_INVALID'
+        elif 'official_macro_archive' in model or (family=='macro' and model.get('features_are_captured_receipts') is False):
             from .edge_family_macro_archive import archive_model_provenance_valid
             if family!='macro' or not archive_model_provenance_valid(model,trained):
                 return 'MARKET_MACRO_ARCHIVE_PROVENANCE_INVALID'
@@ -727,6 +740,13 @@ def attach_market_family_context(engine, snapshot):
                 'max_age_sec': 900., 'quality': 1., 'dependency_group': 'price_path'} for name in features}
         else:
             features, proof = facts[family]['features'], facts[family]['feature_provenance']
+            if family == 'macro' and 'treasury_macro_archive' in model:
+                from .edge_family_treasury_macro import live_treasury_macro
+                macro = live_treasury_macro(snapshot.get('treasury_context_v1'), code=code, cutoff=cutoff)
+                if macro is None:
+                    context.setdefault('rejected_models', {})[family] = 'CURRENT_OFFICIAL_TREASURY_CURVE_UNAVAILABLE'
+                    continue
+                features, proof = macro['features'], macro['feature_provenance']
             if family=='order_flow' and 'public_trade_flow_archive' in model:
                 from .edge_family_futures_flow import CONTRACT as FUTURES_FLOW_CONTRACT, live_futures_flow
                 if model['public_trade_flow_archive']['contract_version'] == FUTURES_FLOW_CONTRACT:
@@ -838,6 +858,13 @@ def market_family_evidence(snapshot, families):
             row['forecast_rejections'].append({'reason': 'MARKET_FEATURE_CLOCK_OR_PROVENANCE_INVALID'}); continue
         if family == 'session' and features != session_features(code, origin):
             row['forecast_rejections'].append({'reason': 'MARKET_SESSION_FEATURE_CONTRACT_INVALID'}); continue
+        is_treasury_macro = 'treasury_macro_archive' in model
+        if is_treasury_macro:
+            from .edge_family_treasury_macro import live_treasury_macro
+            expected = live_treasury_macro(snapshot.get('treasury_context_v1'), code=code, cutoff=cutoff)
+            if expected != {'features': features, 'feature_provenance': proof}:
+                row['forecast_rejections'].append({'reason': 'MARKET_TREASURY_CURVE_RECEIPT_MISMATCH'})
+                continue
         if family == 'intermarket' and any(proof[name].get('forecast_origin_ts') != origin
                 or proof[name].get('window_seconds') != 300 or proof[name].get('lag_seconds') != 300
                 or proof[name].get('observed_ts') != origin-300 for name in features):
@@ -863,6 +890,9 @@ def market_family_evidence(snapshot, families):
             forecast_unexpired = final_capture is not None and final_capture < origin + 60.*head['horizon_minutes']
             if reference is not None:
                 forecast_unexpired=forecast_unexpired and final_capture<reference['observed_ts']+900
+            if is_treasury_macro:
+                forecast_unexpired = forecast_unexpired and all(
+                    final_capture <= meta['observed_ts'] + meta['max_age_sec'] for meta in proof.values())
             predictions[name]['forecast_expired'] = not forecast_unexpired
             if head['working_supported'] and forecast_unexpired:
                 age = max(0., (cutoff-model['training_cutoff'])/86400)

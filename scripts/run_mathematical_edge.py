@@ -100,7 +100,7 @@ def _instrument_matrix(rows, sources, captured_ts):
 
 def build_report(sources, errors, captured_ts, horizons=SEARCH_HORIZONS, *, family_history=None,
                  macro_archive=None,previous_family_reports=None,related_sources=None,family_target_sources=None,
-                 futures_flow_sources=None):
+                 futures_flow_sources=None, treasury_archive=None):
     rows, audited_sources = {}, []
     errors = dict(errors)
     for source in sources:
@@ -132,7 +132,8 @@ def build_report(sources, errors, captured_ts, horizons=SEARCH_HORIZONS, *, fami
     from seiltanzer.edge_family_market import train_market_families
     family_models = train_market_families(sources, captured_ts, horizons=horizons,
         feature_history=family_history,macro_archive=macro_archive,related_sources=related_sources,
-        family_target_sources=family_target_sources,futures_flow_sources=futures_flow_sources)
+        family_target_sources=family_target_sources,futures_flow_sources=futures_flow_sources,
+        treasury_archive=treasury_archive)
     from seiltanzer.edge_family_model_retention import retain_fitted_families
     family_models,model_continuity=retain_fitted_families(family_models,previous_family_reports or [],captured_ts)
     return {
@@ -229,12 +230,15 @@ def main():
     family_target_sources=[];reference_errors={}
     futures_flow_sources = {}
     futures_flow_errors = {}
+    treasury_records = []
+    treasury_errors = {}
     if args.sources:
         data = json.loads(Path(args.sources).read_text())
         sources, errors = data['sources'], data.get('errors', {})
         diagnostic_sources = data.get('diagnostic_sources', [])
         family_target_sources=data.get('family_target_sources',[])
         futures_flow_sources=data.get('futures_flow_sources',{})
+        treasury_records=data.get('treasury_macro_sources',[])
         if isinstance(data.get('previous_family_model_report'),dict):
             previous_family_reports.append(data['previous_family_model_report'])
     if args.refresh_sources or not args.sources:
@@ -263,6 +267,13 @@ def main():
             if available_budget > 1:
                 futures_flow_sources, futures_flow_errors = collect_futures_flow_history(
                     captured, budget_seconds=min(20., available_budget))
+            from seiltanzer.edge_family_treasury_macro import collect_treasury_archive
+            available_budget = args.source_budget_seconds - (time.monotonic() - refresh_started)
+            if available_budget > 1:
+                new_records, treasury_errors = collect_treasury_archive(
+                    captured, budget_seconds=min(16., available_budget))
+                if new_records:
+                    treasury_records = new_records
         remaining_budget=(max(1.,args.source_budget_seconds-(time.monotonic()-refresh_started))
                           if args.family_reference_sources else args.source_budget_seconds)
         sources, errors, attempts = collect_fresh_sources(
@@ -273,6 +284,13 @@ def main():
         present = {item.get('instrument') for item in diagnostic_sources}
         diagnostic_sources += [item for item in previous_related if item.get('instrument') not in present
             and item.get('provider') == 'Coinbase Exchange'][:3-len(diagnostic_sources)]
+    treasury_archive = None
+    if treasury_records:
+        from seiltanzer.edge_family_treasury_macro import verified_treasury_archive
+        try:
+            treasury_archive = verified_treasury_archive(treasury_records, received_by=time.time())
+        except (ValueError, TypeError) as exc:
+            treasury_errors['archive'] = str(exc)[:160]
     if args.sources_output:
         path = Path(args.sources_output)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -280,6 +298,7 @@ def main():
                                    'diagnostic_sources': diagnostic_sources,
                                    'family_target_sources':family_target_sources,
                                    'futures_flow_sources':futures_flow_sources,
+                                   'treasury_macro_sources': treasury_records if treasury_archive is not None else [],
                                    'collection_attempts': attempts}, ensure_ascii=False, allow_nan=False, separators=(',', ':')))
     from seiltanzer.edge_family_model_retention import read_fitted_cache,write_fitted_cache
     if args.model_cache_dir:
@@ -296,9 +315,10 @@ def main():
     report = build_report(sources, errors, captured, horizons, family_history=family_history,
                          macro_archive=macro_archive,previous_family_reports=previous_family_reports,
                          related_sources=diagnostic_sources,family_target_sources=family_target_sources,
-                         futures_flow_sources=futures_flow_sources)
+                         futures_flow_sources=futures_flow_sources, treasury_archive=treasury_archive)
     report['family_reference_source_errors']=reference_errors
     report['futures_flow_source_errors']=futures_flow_errors
+    report['treasury_macro_source_errors'] = treasury_errors
     if macro_error is not None:
         report['historical_macro_source']={'available':False,'reason':macro_error}
     report['collection_attempts'] = attempts
