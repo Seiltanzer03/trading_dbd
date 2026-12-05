@@ -311,6 +311,9 @@ class TreasuryLiveRuntime:
             states = tuple(build_rates_states(observations))
             if not states:
                 raise RuntimeError("official Treasury state materialization is empty")
+            received_at = _finite(self._now())
+            if received_at is None or received_at < attempted_at:
+                raise RuntimeError("official Treasury receipt clock is invalid")
         except Exception as exc:
             with self._lock:
                 self._last_attempt_at = attempted_at
@@ -319,7 +322,7 @@ class TreasuryLiveRuntime:
 
         with self._lock:
             self._states = states
-            self._fetched_at = attempted_at
+            self._fetched_at = received_at
             self._last_attempt_at = attempted_at
             self._last_error = None
         return True

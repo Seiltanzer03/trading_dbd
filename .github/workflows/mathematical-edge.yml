@@ -19,6 +19,7 @@ on:
       - 'seiltanzer/edge_family_option_interest.py'
       - 'seiltanzer/edge_family_treasury_factors.py'
       - 'seiltanzer/edge_family_treasury_macro.py'
+      - 'seiltanzer/treasury_t0_context.py'
       - 'seiltanzer/edge_family_model_retention.py'
       - 'seiltanzer/edge_family_macro_archive.py'
       - 'seiltanzer/macro_historical_offhost_bundle.py'
@@ -43,6 +44,7 @@ on:
       - 'tests/test_edge_family_futures_flow.py'
       - 'tests/test_edge_family_option_interest.py'
       - 'tests/test_edge_family_treasury_factors.py'
+      - 'tests/test_treasury_live_t0.py'
       - 'tests/test_edge_family_model_retention.py'
       - 'tests/test_edge_family_macro_archive.py'
       - 'tests/test_edge_family_native_history.py'
@@ -85,7 +87,7 @@ jobs:
           cache: pip
       - run: pip install -q -e '.[dev]' paramiko boto3
       - name: Verify historical family training and bounded runtime
-        run: python -m pytest -q tests/test_mathematical_edge_sources.py tests/test_mathematical_edge.py tests/test_edge_family_market.py tests/test_reference_market_series.py tests/test_family_reference_market.py tests/test_family_reference_feed.py tests/test_edge_family_model_retention.py tests/test_edge_family_macro_archive.py tests/test_macro_historical_offhost_bundle.py tests/test_edge_family_native_history.py tests/test_native_capture_projection.py tests/test_native_family_history_sampling.py tests/test_binance_public_archive.py tests/test_edge_family_event_archive.py tests/test_edge_family_trade_flow.py tests/test_edge_family_futures_flow.py tests/test_edge_family_option_interest.py tests/test_edge_family_treasury_factors.py tests/test_binance_event_windows.py tests/test_production_model_consumption.py
+        run: python -m pytest -q tests/test_mathematical_edge_sources.py tests/test_mathematical_edge.py tests/test_edge_family_market.py tests/test_reference_market_series.py tests/test_family_reference_market.py tests/test_family_reference_feed.py tests/test_edge_family_model_retention.py tests/test_edge_family_macro_archive.py tests/test_macro_historical_offhost_bundle.py tests/test_edge_family_native_history.py tests/test_native_capture_projection.py tests/test_native_family_history_sampling.py tests/test_binance_public_archive.py tests/test_edge_family_event_archive.py tests/test_edge_family_trade_flow.py tests/test_edge_family_futures_flow.py tests/test_edge_family_option_interest.py tests/test_edge_family_treasury_factors.py tests/test_treasury_live_t0.py tests/test_binance_event_windows.py tests/test_production_model_consumption.py
       - name: Restore hash-verified per-provider market-bar cache
         id: math-source-cache
         uses: actions/cache/restore@v4
