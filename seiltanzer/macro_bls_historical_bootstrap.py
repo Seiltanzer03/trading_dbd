@@ -71,6 +71,9 @@ CPI_FEATURES = {
     "headline_mom_change_pp": "macro.cpi_headline_mom_change_pp",
     "core_mom_change_pp": "macro.cpi_core_mom_change_pp",
 }
+# BLS did not publish these headline/core annual comparisons because October
+# 2025 observations are unavailable.
+CPI_OMITTED_ANNUAL_COMPARISON_PERIOD = "2026-10"
 NFP_FEATURES = {
     "payroll_change_k": "macro.nfp_payroll_change_k",
     "previous_payroll_change_k": "macro.nfp_previous_payroll_change_k",
@@ -488,6 +491,20 @@ def _first_numeric_row(rows: list[list[str]], exact_label: str, *,
     raise ValueError("BLS_ARCHIVE_ROW_MISSING:" + wanted.replace(" ", "_"))
 
 
+def _cpi_change_columns(rows: list[list[str]], label: str) -> tuple[float, float, float | None]:
+    wanted = _label(label)
+    for row in rows:
+        if len(row) < 4 or _label(row[0]) != wanted:
+            continue
+        cells = row[-3:]
+        omitted = [re.fullmatch(r"[-–—]+(?:\s*\(\d+\))?", cell.strip()) is not None for cell in cells]
+        prior, current, annual = (None if absent else _cell_number(cell) for cell, absent in zip(cells, omitted))
+        if prior is None or current is None or (annual is None and not omitted[-1]):
+            raise ValueError("BLS_ARCHIVE_CPI_CHANGE_COLUMN_INVALID:" + wanted.replace(" ", "_"))
+        return prior, current, annual
+    raise ValueError("BLS_ARCHIVE_ROW_MISSING:" + wanted.replace(" ", "_"))
+
+
 def parse_cpi_archive(html: str, *, expected_period: str) -> dict[str, Any]:
     parser = _TableTextParser(); parser.feed(html or "")
     full_text = " ".join(parser.text_parts)
@@ -499,18 +516,16 @@ def parse_cpi_archive(html: str, *, expected_period: str) -> dict[str, Any]:
     period = _period(int(title.group(2)), MONTHS[title.group(1).lower()])
     if period != expected_period:
         raise ValueError("CPI_ARCHIVE_PERIOD_MISMATCH")
-    headline = _first_numeric_row(parser.rows, "All items", min_n=3)
-    core = _first_numeric_row(parser.rows, "All items less food and energy", min_n=3)
-    headline_mom, headline_yoy = headline[-2], headline[-1]
-    core_mom, core_yoy = core[-2], core[-1]
+    headline_prior, headline_mom, headline_yoy = _cpi_change_columns(parser.rows, "All items")
+    core_prior, core_mom, core_yoy = _cpi_change_columns(parser.rows, "All items less food and energy")
     return {
         "family": "CPI", "period": period,
         "headline_mom_pct": headline_mom,
         "core_mom_pct": core_mom,
         "headline_yoy_pct": headline_yoy,
         "core_yoy_pct": core_yoy,
-        "headline_mom_change_pp": headline_mom-headline[-3],
-        "core_mom_change_pp": core_mom-core[-3],
+        "headline_mom_change_pp": headline_mom-headline_prior,
+        "core_mom_change_pp": core_mom-core_prior,
         "consensus_available": False,
         "surprise_computed": False,
         "historical_archive_vintage": True,
@@ -725,17 +740,25 @@ def _latest_historical_release(runtime: Any, family: str,
     if row is None:
         return {"status": "UNAVAILABLE", "family": family,
                 "reason": "NO_ARCHIVE_RELEASE_BEFORE_T0"}
+    payload = json.loads(str(row[5]))
+    if (family == "CPI" and row[1] == CPI_OMITTED_ANNUAL_COMPARISON_PERIOD
+            and _bls_archive_identity(str(row[2])) is not None
+            and any(payload.get(key) is not None for key in ("headline_yoy_pct", "core_yoy_pct"))):
+        # Older positional parsing skipped dashes and stored shifted columns.
+        # Keep that immutable source row out of new feature generation.
+        return {"status": "UNAVAILABLE", "family": family, "period": row[1],
+                "reason": "BLS_ARCHIVE_CPI_COLUMNS_MISALIGNED"}
     return {
         "status": "VALID", "family": family,
         "release_id": str(row[0]), "period": str(row[1]),
         "source_url": str(row[2]), "published_at": float(row[3]),
         "available_at": float(row[3]), "fetched_at": float(row[4]),
-        "payload": json.loads(str(row[5])), "source_sha256": str(row[6]),
+        "payload": payload, "source_sha256": str(row[6]),
         "contract_version": str(row[7]),
         "official_source_verified": True,
         "historical_reconstruction": True,
         "provenance": str(
-            (json.loads(str(row[5])) or {}).get("source_kind")
+            (payload or {}).get("source_kind")
             or "OFFICIAL_BLS_ARCHIVE_POINT_IN_TIME"
         ),
         "causal_rule": "published_at<=T0",
