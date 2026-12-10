@@ -143,11 +143,14 @@ def test_coded_plain_history_expands_exact_text_without_cloud_or_changing_backup
     result=sqlite_json_rebuild.rebuild_snapshot(original,coded,source_receipt=proof(original),mode='compress')
     manifest=tmp_path/'coded.json';manifest.write_text(json.dumps(result))
     before=coded.read_bytes()
+    monkeypatch.setattr(sqlite_json_rebuild, 'MAX_BYTES', len(before))
+    monkeypatch.setattr(sqlite_json_rebuild, 'MAX_CURRENT_RESEARCH_OUTPUT_BYTES', 64 * 1024**2, raising=False)
     class NoCloud:
         def get_object(self,**kwargs):raise AssertionError('No cold state')
     prep=importlib.import_module('scripts.prepare_research_history')
     prepared=prep.prepare_research_snapshot(coded,manifest,tmp_path/'research.db',client=NoCloud())
     assert prepared['json_payloads_expanded'] is True
+    assert Path(prepared['database']).stat().st_size > len(before)
     with closing(sqlite3.connect(prepared['database'])) as conn:
         assert conn.execute('SELECT features_json FROM passive_market_observations').fetchone()==(text,)
         assert history_state.PAYLOAD_PIN_FIELD not in history_state.history_manifest_fields(conn)
@@ -173,6 +176,7 @@ def test_coded_current_hot_expands_before_cold_union_keeps_current_outcomes_and_
     coded=tmp_path/'coded-hot.db'
     # The tiny fixture can exercise a bounded expansion on a small local disk.
     monkeypatch.setattr(sqlite_json_rebuild, 'MAX_BYTES', 64 * 1024**2)
+    monkeypatch.setattr(sqlite_json_rebuild, 'MAX_CURRENT_RESEARCH_OUTPUT_BYTES', 64 * 1024**2, raising=False)
     result=sqlite_json_rebuild.rebuild_snapshot(hot,coded,source_receipt=proof(hot),mode='compress')
     manifest=tmp_path/'coded-hot.json';manifest.write_text(json.dumps(result))
     prep=importlib.import_module('scripts.prepare_research_history')

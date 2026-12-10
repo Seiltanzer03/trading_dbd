@@ -38,7 +38,7 @@ MUTABLE_OUTCOME_COLUMNS = frozenset((
 ))
 
 
-def _catalog(raw, proof, before, *, allow_verified_snapshot=False, allow_current_growth=False):
+def _catalog(raw, proof, before, *, allow_verified_snapshot=False, current_source_bound=None):
     if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_CATALOG_BYTES:
         raise ValueError('Invalid or excessive catalog bytes')
     if not isinstance(proof, dict):
@@ -78,7 +78,7 @@ def _catalog(raw, proof, before, *, allow_verified_snapshot=False, allow_current
             or (not parts and 'full_table_proofs' not in value)
             or not isinstance(counts, dict) or not counts
             or type(maximum) is not int or not 4096 <= maximum <= MAX_OUTPUT_BYTES
-            or before['size'] > (MAX_OUTPUT_BYTES if allow_current_growth else maximum)):
+            or before['size'] > (maximum if current_source_bound is None else current_source_bound)):
         raise ValueError('Invalid catalog bounds')
     keys, tables = set(), set()
     for receipt in parts:
@@ -197,8 +197,9 @@ def _hydrate(source, destination, *, source_receipt, catalog_bytes, client, curr
     if os.path.lexists(destination):
         raise FileExistsError(destination)
     before = archive._identity(source)
+    output_cap = MAX_CURRENT_RESEARCH_OUTPUT_BYTES if research_output else MAX_OUTPUT_BYTES
     catalog, catalog_sha = _catalog(catalog_bytes, source_receipt, before,
-                                   allow_verified_snapshot=current, allow_current_growth=current)
+        allow_verified_snapshot=current, current_source_bound=output_cap if current else None)
     if current and 'full_table_proofs' not in catalog:
         raise ValueError('Current history requires complete original cold table proofs')
     catalog_maximum = catalog['maximum_hydrated_bytes']
@@ -206,7 +207,6 @@ def _hydrate(source, destination, *, source_receipt, catalog_bytes, client, curr
     # observations. Allow the verified current hot file in addition to that old
     # full-history budget. EDE allows a larger disposable output only.
     # The immutable catalog and all row/count/root checks remain unchanged.
-    output_cap = MAX_CURRENT_RESEARCH_OUTPUT_BYTES if research_output else MAX_OUTPUT_BYTES
     maximum = min(output_cap, catalog_maximum + before['size']) if current else catalog_maximum
     rollback_budget = 0 if research_output else maximum
     deadline = time.monotonic() + MAX_SECONDS

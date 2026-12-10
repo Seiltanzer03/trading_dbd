@@ -17,6 +17,7 @@ import tempfile
 import time
 
 from scripts import sqlite_history_partition as archive
+from scripts.sqlite_history_union import MAX_CURRENT_RESEARCH_OUTPUT_BYTES
 from scripts.history_storage_loader import history_state
 
 codec = history_state._payload_codec()
@@ -118,7 +119,7 @@ def _logical_hash(conn,table,columns,alias,decoded_column):
     return h.hexdigest()
 
 
-def rebuild_snapshot(source, destination, *, source_receipt, mode, deadline=None):
+def rebuild_snapshot(source, destination, *, source_receipt, mode, deadline=None, research_output=False):
     """Return a verified smaller image, or leave the source/output untouched.
 
     Proof binds the immutable source bytes. Every application row/storage type
@@ -133,6 +134,9 @@ def rebuild_snapshot(source, destination, *, source_receipt, mode, deadline=None
     if os.path.lexists(destination): raise FileExistsError(destination)
     if mode not in ('compress','expand'):
         raise ValueError('Unsupported JSON rebuild mode')
+    if research_output and mode != 'expand':
+        raise ValueError('Research output is only available for off-host expansion')
+    output_bound = MAX_CURRENT_RESEARCH_OUTPUT_BYTES if research_output else MAX_BYTES
     before = archive._identity(source)
     if (not isinstance(source_receipt, dict)
             or source_receipt.get('immutable_sqlite_read') is not True
@@ -154,7 +158,7 @@ def rebuild_snapshot(source, destination, *, source_receipt, mode, deadline=None
         if archive._identity(source) != before:
             raise ValueError('JSON-rebuild source changed')
 
-    check(needed=RESERVE_BYTES+(before['size'] if mode=='compress' else MAX_BYTES))
+    check(needed=RESERVE_BYTES+(before['size'] if mode=='compress' else output_bound))
     if _hash(source, check) != source_receipt['database_sha256']:
         raise ValueError('JSON-rebuild source hash mismatch')
     work = None
@@ -182,7 +186,7 @@ def rebuild_snapshot(source, destination, *, source_receipt, mode, deadline=None
             with closing(sqlite3.connect(work.as_uri(), uri=True)) as compact:
                 compact.execute('PRAGMA page_size='+str(headers['page_size']))
                 compact.execute('PRAGMA auto_vacuum='+str(headers['auto_vacuum']))
-                compact.execute('PRAGMA max_page_count='+str(MAX_BYTES//headers['page_size']))
+                compact.execute('PRAGMA max_page_count='+str(output_bound//headers['page_size']))
                 compact.create_function('rebuild_feature_text',1,codec.pack_text if mode=='compress' else codec.unpack_text)
                 compact.execute("PRAGMA encoding='"+headers['encoding']+"'")
                 compact.execute('PRAGMA application_id='+str(headers['application_id']))
@@ -253,8 +257,13 @@ def rebuild_snapshot(source, destination, *, source_receipt, mode, deadline=None
                 cold_history_pins_preserved=True, production_authority=False,
                 data_retirement_authorized=False, **actual_pins)
             return result
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as exc:
         check()  # Convert deadline/source/capacity failures to bounded public codes.
+        if getattr(exc, 'sqlite_errorcode', None) == sqlite3.SQLITE_FULL:
+            raise ValueError(
+                f'JSON-rebuild SQLite capacity failure: mode={mode} output_bound_bytes={output_bound} '
+                f'worker_free_bytes={shutil.disk_usage(destination.parent).free}'
+            ) from exc
         raise
     finally:
         if work_fd is not None:

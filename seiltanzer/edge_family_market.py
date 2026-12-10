@@ -960,13 +960,16 @@ def family_runtime_status(snapshot):
     for family,row in evidence['families'].items():
         predictions={name:{k:head.get(k) for k in ('probability','horizon_minutes','working_supported','forecast_expired')}
                      for name,head in (row.get('market_predictions') or {}).items()}
+        record=(context.get('families') or {}).get(family) or {}
+        rejections=row.get('forecast_rejections') or []
+        reason=rejections[-1]['reason'] if record and not predictions and rejections else row.get('reason')
         rows[family]={'trained_model_valid':(inventory.get(family) or {}).get('trained_model_valid') is True,
             'forecast_available_at_capture':any(p['forecast_expired'] is False for p in predictions.values()),
             'preference_available_at_capture':row.get('market_preference_available') is True,
             'target_provider':row.get('market_target_provider'),'target_symbol':row.get('market_target_symbol'),
             'forecast_origin_ts':row.get('forecast_origin_ts'),'model_sha256':row.get('market_model_sha256'),
-            'reason':row.get('reason'),'predictions':predictions}
-        reference=((context.get('families') or {}).get(family) or {}).get('target_reference')
+            'reason':reason,'predictions':predictions}
+        reference=record.get('target_reference')
         rows[family]['reference_valid_until_ts']=(reference['observed_ts']+900 if isinstance(reference,dict) else None)
     return {'contract_version':'family-runtime-forecast-receipt-v1','instrument':evidence['instrument'],
         'scope':'FROZEN_INPUTS_AT_CAPTURE_NOT_CURRENT_DECISION','captured_ts':snapshot.get('captured_ts'),

@@ -48,7 +48,7 @@ def prepare_research_snapshot(database, manifest_path, destination, *, client=No
     with tempfile.TemporaryDirectory(prefix='.json-research-',dir=destination.parent) as directory:
         has_cold='cold_history_catalog_sha256' in fields
         expanded=Path(directory)/'plain.db' if has_cold else destination
-        result=rebuild_snapshot(database,expanded,source_receipt=proof,mode='expand')
+        result=rebuild_snapshot(database,expanded,source_receipt=proof,mode='expand',research_output=True)
         output_manifest=Path(str(expanded)+'.manifest.json')
         expanded_manifest={k:v for k,v in manifest.items() if k not in
             (history_state.PAYLOAD_PIN_FIELD,'backup_contract','backup_contract_version','manifest_payload_sha256')}

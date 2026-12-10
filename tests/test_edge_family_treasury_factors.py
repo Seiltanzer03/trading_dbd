@@ -117,8 +117,11 @@ def test_treasury_archive_does_not_backdate_daily_values_or_actual_receipts():
 
 
 def test_treasury_macro_reference_forecast_requires_the_same_fresh_curve_receipt(tmp_path, monkeypatch):
+    from seiltanzer.ai_snapshot_budget_guard import _strict_authoritative_compaction
     from seiltanzer.edge_family_adapters import build_edge_family_evidence
-    from seiltanzer.edge_family_market import attach_market_family_context, train_market_families, unpack_market_context
+    from seiltanzer.edge_family_market import (
+        attach_market_family_context, family_runtime_status, train_market_families, unpack_market_context,
+    )
     from seiltanzer.edge_family_treasury_macro import FEATURES, verified_treasury_archive
     from test_edge_family_market import runtime, source
     from test_family_reference_market import reference_source, reference_window
@@ -146,8 +149,16 @@ def test_treasury_macro_reference_forecast_requires_the_same_fresh_curve_receipt
     assert current['forecast_available'] is True
     assert 'official_us_treasury_daily_curve' in current['evidence_family_ids']
 
+    curve = deepcopy(snapshot['treasury_context_v1'])
+    _strict_authoritative_compaction(snapshot)
+    assert snapshot['treasury_context_v1'] == curve
+    receipt = family_runtime_status(snapshot)
+    assert receipt['families']['macro']['forecast_available_at_capture'] is True
+
     snapshot['treasury_context_v1']['stale'] = True
     assert build_edge_family_evidence(snapshot)['families']['macro']['forecast_available'] is False
+    receipt = family_runtime_status(snapshot)
+    assert receipt['families']['macro']['reason'] == 'MARKET_TREASURY_CURVE_RECEIPT_MISMATCH'
     attach_market_family_context(engine, snapshot)
     row = build_edge_family_evidence(snapshot)['families']['macro']
     assert row['reason'] == 'CURRENT_OFFICIAL_TREASURY_CURVE_UNAVAILABLE'
