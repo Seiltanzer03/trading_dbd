@@ -40,6 +40,8 @@ EASTERN = ZoneInfo('America/New_York')
 HORIZON = 15
 MAX_PAGE_BYTES = 2_000_000
 MAX_RELEASES = 36
+RETAINED_RECEIPTS = (Path(__file__).resolve().parents[1] / 'research_fixtures' / 'mathematical_edge'
+                     / 'official_event_receipts_2026-12-10.json')
 EMBARGO = re.compile(
     r'(?:release\s+is\s+embargoed\s+until|for release)\s+'
     r'(?:USDL[-\s]+\d{2}-\d{4}\s+)?(\d{1,2}:\d{2})\s*([ap])\.?\s*m\.?\s*'
@@ -153,6 +155,51 @@ def collect_publications(start, end):
     return sorted(releases, key=lambda row: (row['published_at'], row['kind'])), errors
 
 
+def retained_publications(path, start, end, cutoff):
+    with path.open('rb') as handle:
+        raw = handle.read(16_001)
+    if len(raw) > 16_000:
+        raise ValueError('OFFICIAL_EVENT_RETAINED_RECEIPTS_OVER_BOUND')
+    packet = json.loads(raw)
+    rows = packet.get('releases')
+    if (packet.get('contract_version') != 'retained-official-event-receipts-v1'
+            or not isinstance(rows, list) or len(rows) > MAX_RELEASES):
+        raise ValueError('OFFICIAL_EVENT_RETAINED_RECEIPTS_INVALID')
+    result = []
+    for row in rows:
+        stamp, receipt = row['published_at'], row['received_at']
+        if (type(stamp) not in (int, float) or type(receipt) not in (int, float)
+                or not 0 < stamp <= receipt <= cutoff or stamp % 300
+                or re.fullmatch('[a-f0-9]{64}', row['body_sha256']) is None):
+            raise ValueError('OFFICIAL_EVENT_RETAINED_CLOCK_OR_DIGEST_INVALID')
+        local = datetime.fromtimestamp(stamp, EASTERN)
+        kind = row['kind']
+        if kind == 'fomc':
+            url = f'https://www.federalreserve.gov/newsevents/pressreleases/monetary{local:%Y%m%d}a.htm'
+        elif kind in BLS_RELEASES.values():
+            url = BLS_ARCHIVE_TEMPLATE.format(slug=kind, date_code=local.strftime('%m%d%Y'))
+        else:
+            raise ValueError('OFFICIAL_EVENT_RETAINED_TYPE_INVALID')
+        if url != row['source_url']:
+            raise ValueError('OFFICIAL_EVENT_RETAINED_URL_INVALID')
+        if start <= stamp <= end:
+            result.append({**row, 'retained_receipt':True})
+    return result
+
+
+def merge_publications(retained, fetched):
+    selected, conflicts = {}, set()
+    for row in (*retained, *fetched):
+        url = row['source_url']
+        previous = selected.get(url)
+        if previous is not None and previous['published_at'] != row['published_at']:
+            conflicts.add(url)
+        elif previous is None or 'retained_receipt' not in row:
+            selected[url] = row
+    releases = [row for url, row in selected.items() if url not in conflicts]
+    return sorted(releases, key=lambda row: (row['published_at'],row['kind'])), sorted(conflicts)
+
+
 def event_dataset(source, cutoff, publications):
     """Each row uses bars completed before its origin and one release group."""
     stamps = sorted({row['published_at'] for row in publications})
@@ -237,8 +284,11 @@ def main():
     if sources:
         start = max(cutoff - 120*86400, min(source['bars'][0]['bar_end_ts'] for source in sources))
         end = max(source['observed_ts'] for source in sources)
-        releases, errors = collect_publications(start, end)
-        report.update(releases=releases, collection_errors=errors,
+        fetched, errors = collect_publications(start, end)
+        retained = retained_publications(RETAINED_RECEIPTS, start, end, cutoff)
+        releases, conflicts = merge_publications(retained, fetched)
+        report.update(releases=releases, collection_errors=errors, publication_conflicts=conflicts,
+                      retained_release_n=sum(row.get('retained_receipt') is True for row in releases),
                       instruments={source['instrument']:evaluate(source, cutoff, releases) for source in sources})
     else:
         report['reason'] = 'CURRENT_EXACT_CHART_ARCHIVE_UNAVAILABLE'

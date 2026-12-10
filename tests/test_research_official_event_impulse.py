@@ -2,7 +2,10 @@ from datetime import datetime
 
 import pytest
 
-from scripts.research_official_event_impulse import EASTERN, bls_publication, bls_schedule, event_dataset
+from scripts.research_official_event_impulse import (
+    EASTERN, RETAINED_RECEIPTS, bls_publication, bls_schedule, event_dataset,
+    merge_publications, retained_publications,
+)
 
 
 @pytest.mark.parametrize('header,day,hour,minute', [
@@ -44,3 +47,18 @@ def test_impulse_requires_completed_reaction_and_purges_shared_release_groups():
     source['bars'] = [bar for bar in prices if bar['bar_end_ts'] != release+300]
     damaged = event_dataset(source, release+7200, releases)
     assert (str(release),) not in damaged['groups']
+
+
+def test_retained_releases_keep_actual_clocks_on_provider_denial_and_reject_a_conflict():
+    start = datetime(2026, 10, 12, tzinfo=EASTERN).timestamp()
+    cutoff = datetime(2026, 12, 11, tzinfo=EASTERN).timestamp()
+    retained = retained_publications(RETAINED_RECEIPTS, start, cutoff, cutoff)
+    assert len(retained) == 15
+    releases, conflicts = merge_publications(retained, [])
+    assert releases == retained and conflicts == []
+    original = retained[0]
+    live = {k:v for k,v in original.items() if k != 'retained_receipt'}
+    releases, conflicts = merge_publications(retained, [live])
+    assert releases[0] == live and len(releases) == 15 and conflicts == []
+    releases, conflicts = merge_publications(retained, [{**live, 'published_at':live['published_at']+300}])
+    assert len(releases) == 14 and conflicts == [original['source_url']]
