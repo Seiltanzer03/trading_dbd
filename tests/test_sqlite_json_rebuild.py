@@ -34,7 +34,8 @@ def proof(path):
         database_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
 
 
-def test_compress_and_expand_keep_exact_rows_rowids_schema_headers_and_original(tmp_path):
+def test_compress_and_expand_keep_exact_rows_rowids_schema_headers_and_original(tmp_path, monkeypatch):
+    monkeypatch.setattr(builder, 'MAX_BYTES', 64 * 1024**2)
     original,text=source(tmp_path);before=original.read_bytes()
     coded=tmp_path/'coded.db'
     packed=builder.rebuild_snapshot(original,coded,source_receipt=proof(original),mode='compress')

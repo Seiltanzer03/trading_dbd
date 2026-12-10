@@ -70,7 +70,7 @@ def test_current_union_preserves_resolved_hot_prefix_and_appended_rows(tmp_path,
     assert all('>?' not in where for _, where in hashed_selections)
 
 
-def test_current_union_allows_new_hot_growth_beyond_original_catalog_budget(tmp_path):
+def test_current_union_allows_new_hot_growth_beyond_original_catalog_budget(tmp_path, monkeypatch):
     _, hot, result, raw, client = _hot(tmp_path)
     with closing(sqlite3.connect(hot)) as conn:
         # This table is new after the frozen catalog; preserve it byte-for-byte.
@@ -80,8 +80,12 @@ def test_current_union_allows_new_hot_growth_beyond_original_catalog_budget(tmp_
     assert hot.stat().st_size > json.loads(raw)['maximum_hydrated_bytes']
     proof = _current_proof(hot, result)
     out = tmp_path / 'current-expanded.sqlite3'
+    monkeypatch.setattr(union, 'MAX_OUTPUT_BYTES', json.loads(raw)['maximum_hydrated_bytes'])
+    with pytest.raises(ValueError, match='Invalid catalog bounds'):
+        union.hydrate_current_snapshot(
+            hot, out, source_receipt=proof, catalog_bytes=raw, client=client)
     report = union.hydrate_current_snapshot(
-        hot, out, source_receipt=proof, catalog_bytes=raw, client=client)
+        hot, out, source_receipt=proof, catalog_bytes=raw, client=client, research_output=True)
     with closing(sqlite3.connect(out)) as conn:
         assert conn.execute('SELECT length(payload) FROM newer_history').fetchone() == (11000000,)
         assert conn.execute('SELECT COUNT(*) FROM passive_market_observations').fetchone() == (14,)
