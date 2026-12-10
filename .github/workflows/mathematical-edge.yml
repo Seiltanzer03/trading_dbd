@@ -26,6 +26,7 @@ on:
       - 'seiltanzer/edge_family_native_history.py'
       - 'seiltanzer/native_family_capture_projection.py'
       - 'scripts/*mathematical_edge*.py'
+      - 'scripts/research_official_event_impulse.py'
       - 'scripts/export_family_market_history.py'
       - 'scripts/restore_reference_market_history.py'
       - 'scripts/production_model_consumption.py'
@@ -40,6 +41,7 @@ on:
       - 'tests/test_binance_public_archive.py'
       - 'tests/test_binance_event_windows.py'
       - 'tests/test_edge_family_event_archive.py'
+      - 'tests/test_research_official_event_impulse.py'
       - 'tests/test_edge_family_trade_flow.py'
       - 'tests/test_edge_family_futures_flow.py'
       - 'tests/test_edge_family_option_interest.py'
@@ -175,6 +177,13 @@ jobs:
         env:
           SSH_PASSWORD: ${{ secrets.SSH_PASSWORD }}
         run: python -m scripts.production_model_consumption --password "$SSH_PASSWORD" --expected-sha "$EXPECTED_SHA" --family-runtime
+      - name: Validate official event reactions on held-out releases
+        if: always() && steps.math-fit.outcome == 'success'
+        timeout-minutes: 2
+        continue-on-error: true
+        run: >-
+          python -m scripts.research_official_event_impulse --sources refreshed_sources.json
+          --output official_event_impulse_research.json
       - uses: actions/upload-artifact@v4
         with:
           name: mathematical-edge-${{ env.EXPECTED_SHA }}
@@ -182,4 +191,5 @@ jobs:
             mathematical_edge_latest.json
             mathematical_sources.json
             refreshed_sources.json
+            official_event_impulse_research.json
           retention-days: 30
