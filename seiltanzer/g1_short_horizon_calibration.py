@@ -30,6 +30,7 @@ from .g1_short_horizon_evidence_completion import (
 from .g1_short_horizon_runtime import (
     MODEL_REFIT_INTERVAL_SEC,
     ShortHorizonRuntime,
+    training_reader,
     _finite,
 )
 
@@ -135,16 +136,12 @@ def _ensure_tables(runtime: ShortHorizonRuntime) -> None:
 
 
 def _safe_raw_rows(runtime: ShortHorizonRuntime) -> list[dict[str, Any]]:
-    with runtime._lock:
-        rows = runtime._conn.execute("""
+    # Platt fitting uses frozen probabilities and labels. Keep momentum
+    # decoding in the evaluation query that actually compares baselines.
+    with training_reader(runtime) as reader:
+        rows = reader.execute("""
             SELECT p.prediction_id,p.model_id,p.p_up,p.created_ts AS prediction_created_ts,
                    g.observation_id,g.instrument,g.horizon_minutes,g.captured_ts,g.target_ts,
-                   g.market_regime,
-                   CASE WHEN json_valid(storage_json_text(g.frozen_features_json)) THEN COALESCE(
-                        json_extract(storage_json_text(g.frozen_features_json),'$.g1s_intraday.ret_15m'),
-                        json_extract(storage_json_text(g.frozen_features_json),'$.ret_15m'),
-                        json_extract(storage_json_text(g.frozen_features_json),'$.return_15m'))
-                        ELSE NULL END AS frozen_ret_15m,
                    r.direction_label,r.resolved_ts,
                    m.feature_set,m.model_family,m.created_ts AS model_created_ts,m.training_cutoff_ts
             FROM g1s_shadow_predictions p

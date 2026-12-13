@@ -5,7 +5,7 @@ import hashlib
 import json
 import time
 
-from .g1_short_horizon_runtime import ShortHorizonRuntime, HORIZONS, G1S_MODEL_VERSION
+from .g1_short_horizon_runtime import ShortHorizonRuntime, HORIZONS, G1S_MODEL_VERSION, training_reader
 
 
 CUT_CONTRACT_VERSION = "g1s-training-cut-v1"
@@ -49,8 +49,8 @@ def _ensure(runtime):
 
 
 def _manifest(runtime, horizon):
-    with runtime._lock:
-        rows=runtime._conn.execute("""
+    with training_reader(runtime) as reader:
+        rows=reader.execute("""
             SELECT g.observation_id,g.t0_sha256,r.resolution_sha256
             FROM g1s_observations g JOIN g1s_resolutions r USING(observation_id)
             WHERE g.training_eligible=1 AND r.direction_label!='FLAT'

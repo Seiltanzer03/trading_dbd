@@ -78,9 +78,55 @@ class LedgerArchiveTests(unittest.TestCase):
     def test_full_read_corruption_refuses_receipt(self):
         manifest = self.prepared()
         self.store.corrupt = True
-        with self.assertRaises((ValueError, OSError, EOFError)):
-            upload(self.store, self.archive, manifest)
+        with patch.object(self.store, 'get_object', wraps=self.store.get_object) as get:
+            with self.assertRaises((ValueError, OSError, EOFError)):
+                upload(self.store, self.archive, manifest)
+            self.assertEqual(get.call_count, 1)
+        self.assertNotIn(manifest['object_key'] + '.manifest.json', self.store.objects)
         self.assertEqual(self.source.read_bytes(), self.original)
+
+    def test_interrupted_cloud_read_restarts_full_verification_before_receipt(self):
+        manifest = self.prepared()
+        get = self.store.get_object
+        streams = []
+
+        from botocore.response import StreamingBody
+
+        def interrupted(**kwargs):
+            if kwargs['Key'] != manifest['object_key']:
+                return get(**kwargs)
+            data = self.archive.read_bytes()
+            raw = io.BytesIO(data if streams else data[:len(data)//2])
+            streams.append(raw)
+            return {'Body': StreamingBody(raw, len(data))}
+
+        with patch.object(self.store, 'get_object', interrupted):
+            receipt = upload(self.store, self.archive, manifest)
+        self.assertTrue(receipt['verified_full_get'])
+        self.assertEqual(len(streams), 2)
+        self.assertTrue(all(stream.closed for stream in streams))
+
+    def test_repeated_stream_failure_preserves_destination_and_cleans_partials(self):
+        manifest = upload(self.store, self.archive, self.prepared())
+        output = self.root / 'already-good'
+        output.write_bytes(b'old')
+        before = set(self.root.iterdir())
+        streams = []
+
+        class Cut(io.BytesIO):
+            def read(self, size=-1):
+                raise TimeoutError('body timed out')
+
+        def interrupted(**kwargs):
+            streams.append(Cut())
+            return {'Body': streams[-1]}
+
+        with patch.object(self.store, 'get_object', interrupted), self.assertRaises(TimeoutError):
+            restore(self.store, manifest, output)
+        self.assertEqual(len(streams), 3)
+        self.assertTrue(all(stream.closed for stream in streams))
+        self.assertEqual(output.read_bytes(), b'old')
+        self.assertEqual(set(self.root.iterdir()), before)
 
     def test_bad_manifest_refuses_before_touching_destination(self):
         manifest = upload(self.store, self.archive, self.prepared())

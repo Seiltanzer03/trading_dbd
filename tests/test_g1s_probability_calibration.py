@@ -102,3 +102,29 @@ def test_pre_t0_calibrator_creates_immutable_future_only_prediction(tmp_path):
     assert row["production_used"] == 0
     with pytest.raises(sqlite3.DatabaseError):
         c.execute("UPDATE g1s_calibrated_predictions SET production_used=1")
+
+
+def test_platt_inputs_need_only_frozen_probabilities_and_causal_labels(tmp_path):
+    from seiltanzer.g1_short_horizon_calibration import _safe_raw_rows
+
+    runtime = _Runtime(tmp_path / 'fit.sqlite3')
+    c = runtime._conn
+    try:
+        # Simulate multiple model outputs for one event. The fit must never
+        # expand its feature envelope once per prediction.
+        c.executescript("""
+            CREATE TABLE g1s_observations(observation_id TEXT, instrument TEXT,
+                horizon_minutes INTEGER, captured_ts REAL, target_ts REAL, oos_eligible INTEGER);
+            CREATE TABLE g1s_resolutions(observation_id TEXT, direction_label TEXT, resolved_ts REAL);
+            INSERT INTO g1s_observations VALUES ('o','NAS100',15,100,1000,1);
+            INSERT INTO g1s_resolutions VALUES ('o','UP',1001);
+            INSERT INTO g1s_models VALUES ('m',15,'PRICE','LOGISTIC',80,70);
+            INSERT INTO g1s_models VALUES ('late',15,'PRICE','LOGISTIC',110,70);
+            INSERT INTO g1s_shadow_predictions VALUES ('a','o','m',101,.6,0),
+                ('b','o','late',120,.7,0), ('c','o','m',1000,.8,0), ('d','o','m',111,.9,1);
+        """)
+        rows = _safe_raw_rows(runtime)
+        assert [(row['prediction_id'], row['p_up'], row['direction_label']) for row in rows] == [
+            ('a', .6, 'UP')]
+    finally:
+        c.close()
