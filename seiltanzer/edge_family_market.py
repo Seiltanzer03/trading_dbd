@@ -774,6 +774,18 @@ def attach_market_family_context(engine, snapshot):
                     context.setdefault('rejected_models', {})[family] = 'ACTUAL_CONFIGURED_OPTION_INPUT_UNAVAILABLE'; continue
                 features, proof = option['features'], option['feature_provenance']
             if family == 'intermarket':
+                pinned = getattr(feed, 'frozen_intermarket_sources', None)
+                if pinned is not None:
+                    if getattr(feed, 'intermarket_release_sha', None) != context['published_for_sha']:
+                        context.setdefault('rejected_models', {})[family] = 'INTERMARKET_RELEASE_MISMATCH'
+                        continue
+                    # Reapply source clocks, instrument and lag validation to
+                    # the original receipts, even if a newer file is present.
+                    aligned = build_edge_family_evidence({
+                        'instrument': code, 'captured_ts': cutoff,
+                        'edge_family_sources': {'intermarket': pinned},
+                    })['families']['intermarket']
+                    features, proof = aligned['features'], aligned['feature_provenance']
                 names = [f'intermarket.COINBASE{p}.return_5m_aligned_lag5m' for p in PRODUCTS.values()]
                 if any(name not in features or (proof[name].get('forecast_origin_ts') != origin) for name in names):
                     context.setdefault('rejected_models', {})[family] = 'ALIGNED_RELATED_MARKET_WINDOW_UNAVAILABLE'; continue
@@ -890,7 +902,7 @@ def market_family_evidence(snapshot, families):
             forecast_unexpired = final_capture is not None and final_capture < origin + 60.*head['horizon_minutes']
             if reference is not None:
                 forecast_unexpired=forecast_unexpired and final_capture<reference['observed_ts']+900
-            if is_treasury_macro:
+            if is_treasury_macro or family == 'intermarket':
                 forecast_unexpired = forecast_unexpired and all(
                     final_capture <= meta['observed_ts'] + meta['max_age_sec'] for meta in proof.values())
             predictions[name]['forecast_expired'] = not forecast_unexpired
@@ -970,7 +982,13 @@ def family_runtime_status(snapshot):
             'forecast_origin_ts':row.get('forecast_origin_ts'),'model_sha256':row.get('market_model_sha256'),
             'reason':reason,'predictions':predictions}
         reference=record.get('target_reference')
-        rows[family]['reference_valid_until_ts']=(reference['observed_ts']+900 if isinstance(reference,dict) else None)
+        reference_end = reference['observed_ts']+900 if isinstance(reference,dict) else None
+        if family == 'intermarket' and predictions and reference_end is not None:
+            # A later health check cannot count the target once the lagged
+            # related input has expired, even if the target bar is still fresh.
+            reference_end = min(reference_end, *(v['observed_ts'] + v['max_age_sec']
+                                for v in record['feature_provenance'].values()))
+        rows[family]['reference_valid_until_ts'] = reference_end
     return {'contract_version':'family-runtime-forecast-receipt-v1','instrument':evidence['instrument'],
         'scope':'FROZEN_INPUTS_AT_CAPTURE_NOT_CURRENT_DECISION','captured_ts':snapshot.get('captured_ts'),
         'market_observation_ts':context.get('market_observation_ts'),'published_for_sha':context.get('published_for_sha'),
