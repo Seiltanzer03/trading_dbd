@@ -30,6 +30,7 @@ from .g1_short_horizon_runtime import (
     MODEL_REFIT_INTERVAL_SEC,
     MODEL_REFIT_MIN_EFFECTIVE_DELTA,
     ShortHorizonRuntime,
+    training_reader,
     _finite,
 )
 
@@ -131,8 +132,8 @@ def _ensure_tables(runtime: ShortHorizonRuntime) -> None:
 
 
 def _rows(runtime: ShortHorizonRuntime, horizon: int) -> list[dict[str, Any]]:
-    with runtime._lock:
-        rows = runtime._conn.execute("""
+    with training_reader(runtime) as reader:
+        rows = reader.execute("""
             SELECT g.*,r.terminal_log_return,r.direction_label,r.resolved_ts
             FROM g1s_observations g
             JOIN g1s_resolutions r USING(observation_id)

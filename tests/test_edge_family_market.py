@@ -454,15 +454,21 @@ def test_hash_valid_malformed_optional_model_is_rejected_without_aborting(tmp_pa
     assert not snapshot['edge_family_market_context']['families']
 
 
-def test_combined_session_intermarket_survives_collector_and_snapshot_budget(tmp_path, monkeypatch):
+@pytest.mark.parametrize("delay", [0, 301, 601])
+def test_combined_session_intermarket_survives_collector_and_snapshot_budget(tmp_path, monkeypatch, delay):
     import json
     from test_edge_family_sources import build_bundle, calendar, book, tape, cot, candles, T0 as captured
     from seiltanzer.operational_edge_compaction import compact_operational_edges
     from seiltanzer.edge_family_adapters import build_edge_family_evidence
     engine, snapshot, report, path = runtime(tmp_path, monkeypatch)
     m = market()
+    from test_family_reference_market import reference_source
+    targets = [reference_source()] if delay else []
+    if delay:
+        engine.market.family_reference_series = targets[0]
     report['family_market_models'] = m.train_market_families(
-        [source()] + [source(code) for code in PRODUCTS_FOR_TEST], T0, horizons=(15,))
+        [source()] + [source(code) for code in PRODUCTS_FOR_TEST], T0, horizons=(15,),
+        family_target_sources=targets)
     path.write_text(json.dumps(report))
     def fetch(url):
         return calendar() if 'nyse' in url else cot() if 'cftc' in url else book() if 'book' in url else tape() if 'trades' in url else candles()
@@ -476,6 +482,20 @@ def test_combined_session_intermarket_survives_collector_and_snapshot_budget(tmp
         if isinstance(value,list): return [shift(v) for v in value]
         return value+delta if isinstance(value,(int,float)) and captured-86400 < value <= captured else value
     snapshot['edge_family_sources'] = {'intermarket':[shift(record)]}
+    if delay:
+        from seiltanzer import ai_frozen_expert_inputs as frozen, edge_family_source_runtime as loader
+        before = deepcopy(snapshot['edge_family_sources'])
+        def read(view, request, expected_sha):
+            assert expected_sha == 'a' * 40
+            assert request['captured_ts'] == T0 and request['instrument'] == 'NAS100'
+            return {'edge_family_sources':before}
+        monkeypatch.setattr(loader, 'load_family_source_context', read)
+        monkeypatch.setattr(frozen.time, 'time', lambda:T0)
+        engine = frozen.capture_market_inputs(engine)
+        # A newer publication has already replaced the original by completion.
+        snapshot['captured_ts'] = T0 + delay
+        snapshot['edge_family_sources'] = {}
+        before.clear()
     m.attach_market_family_context(engine,snapshot)
     assert set(snapshot['edge_family_market_context']['families']) == {'session','intermarket'}
     compact_operational_edges(snapshot)
@@ -483,7 +503,23 @@ def test_combined_session_intermarket_survives_collector_and_snapshot_budget(tmp
     evidence = build_edge_family_evidence(snapshot)
     assert evidence['families']['session']['forecast_available']
     assert evidence['families']['intermarket']['forecast_available']
+    row = m.family_runtime_status(snapshot)['families']['intermarket']
+    assert row['forecast_origin_ts'] == T0
+    assert row['forecast_available_at_capture'] is (delay <= 600)
+    if delay:
+        assert row['target_symbol'] == 'OANDA:NAS100USD'
+        assert row['reference_valid_until_ts'] == T0 + 600
+    if delay > 600:
+        assert not row['preference_available_at_capture']
     assert len(json.dumps(snapshot).encode()) < 60000
+    if delay == 301:
+        engine.market.intermarket_release_sha = 'b' * 40
+        m.attach_market_family_context(engine, snapshot)
+        assert snapshot['edge_family_market_context']['rejected_models']['intermarket'] == 'INTERMARKET_RELEASE_MISMATCH'
+        engine.market.intermarket_release_sha = 'a' * 40
+        engine.market.frozen_intermarket_sources[0]['available_at'] = T0 + 1
+        m.attach_market_family_context(engine, snapshot)
+        assert 'intermarket' not in snapshot['edge_family_market_context']['families']
 
 
 def test_history_without_trainable_heads_is_not_reported_as_trained_model():

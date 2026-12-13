@@ -14,6 +14,8 @@ import math
 import sqlite3
 import time
 from collections import defaultdict
+from contextlib import closing, contextmanager
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -134,6 +136,26 @@ def _fit_logistic(x: np.ndarray, y: np.ndarray, *, l2: float = 0.25) -> np.ndarr
     return beta
 
 
+@contextmanager
+def training_reader(runtime):
+    """Keep long history scans off the live passive/macro connection.
+
+    Each statement sees a committed snapshot, including its WAL. Memory-only
+    stores cannot be reopened. Never fall back to the writer on a file error.
+    """
+    path = getattr(runtime, '_training_database_path', None)
+    if not path:
+        with runtime._lock:
+            yield runtime._conn
+        return
+    from .sqlite_json_payloads import install_reader
+    with closing(sqlite3.connect(Path(path).as_uri() + '?mode=ro', uri=True, timeout=1.0)) as reader:
+        reader.row_factory = sqlite3.Row
+        reader.execute('PRAGMA query_only=ON')
+        install_reader(reader)
+        yield reader
+
+
 class ShortHorizonRuntime:
     def __init__(self, engine):
         self.engine = engine
@@ -142,6 +164,10 @@ class ShortHorizonRuntime:
         from .sqlite_json_payloads import install_reader
         self._json_payload_storage_enabled = install_reader(self._conn)
         self._lock = self.passive._lock
+        with self._lock:
+            self._training_database_path = next(
+                (str(row[2]) for row in self._conn.execute("PRAGMA database_list")
+                 if row[1] == "main" and row[2]), None)
         self._last_step_started: float | None = None
         self._last_step_finished: float | None = None
         self._last_step_duration_ms: float | None = None
@@ -596,8 +622,8 @@ class ShortHorizonRuntime:
         if horizon is not None:
             where += " AND g.horizon_minutes=?"
             params.append(int(horizon))
-        with self._lock:
-            rows = self._conn.execute(f"""
+        with training_reader(self) as reader:
+            rows = reader.execute(f"""
                 SELECT g.*,r.terminal_log_return,r.direction_label,r.mfe_log_return,r.mae_log_return,
                        r.resolved_ts
                 FROM g1s_observations g JOIN g1s_resolutions r USING(observation_id)

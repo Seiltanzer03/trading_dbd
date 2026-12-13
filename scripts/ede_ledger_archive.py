@@ -112,7 +112,29 @@ class _HashReader:
         return data
 
 
+def _stream_errors():
+    # botocore retries request setup, but not a body interrupted after HTTP 200.
+    errors = (ConnectionError, TimeoutError)
+    try:
+        from botocore.exceptions import (ConnectionClosedError, IncompleteReadError,
+                                          ReadTimeoutError, ResponseStreamingError)
+    except ImportError:  # Local restores also run on hosts without the S3 SDK.
+        return errors
+    return errors + (ConnectionClosedError, IncompleteReadError, ReadTimeoutError, ResponseStreamingError)
+
+
 def restore(client, manifest, output, *, require_verified=True):
+    # Reopen at byte zero, with independent hashes and temporary output.
+    # Never retry a bad gzip, a mismatched receipt or a failed digest.
+    for attempt in range(3):
+        try:
+            return _restore_once(client, manifest, output, require_verified=require_verified)
+        except _stream_errors():
+            if attempt == 2:
+                raise
+
+
+def _restore_once(client, manifest, output, *, require_verified):
     validate(manifest, require_verified=require_verified)
     head = client.head_object(Bucket=BUCKET, Key=manifest['object_key'])
     metadata = {str(k).lower(): str(v) for k, v in head.get('Metadata', {}).items()}
@@ -144,9 +166,11 @@ def restore(client, manifest, output, *, require_verified=True):
         os.replace(temporary, output)
         temporary = None
     finally:
-        stream.close()
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+        try:
+            stream.close()
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
 
 def upload(client, archive, manifest):

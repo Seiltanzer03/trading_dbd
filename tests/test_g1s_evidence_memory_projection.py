@@ -42,9 +42,13 @@ def test_evidence_queries_project_scalar_not_full_frozen_payload() -> None:
         integrity._model_eval_rows,
         completion._safe_eval_rows,
         continuous._safe_prediction_rows,
-        calibration._safe_raw_rows,
         calibration._safe_calibrated_rows,
     )
+    # The fit has no feature consumers, so even scalar JSON projection
+    # would unnecessarily decode the same large envelope for every model.
+    fit_source = inspect.getsource(calibration._safe_raw_rows)
+    assert 'frozen_features_json' not in fit_source and 'frozen_forecast_json' not in fit_source
+    assert 'g.*' not in fit_source
     for fn in query_functions:
         source = inspect.getsource(fn)
         # Decode in SQLite before projecting the scalar; never retain all

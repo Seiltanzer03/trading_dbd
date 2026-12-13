@@ -122,6 +122,23 @@ def capture_market_inputs(engine, *, include_decision_metrics=True, lock_timeout
         # An optional parent cannot erase the independently frozen price lane.
         market.treasury_freeze_reason = 'TREASURY_INPUT_FREEZE_UNAVAILABLE:'+type(exc).__name__
     if include_decision_metrics:
+        # Keep the related 5m window on the same clock as the target bars.
+        # The local file can rotate while the policy builder is running.
+        # Never do file work under the feed lock or on the metric polling loop.
+        if (market.instrument_code and market.frozen_inputs_captured_ts is not None
+                and getattr(getattr(engine, 'settings', None), 'data_dir', None)):
+            from .edge_family_source_runtime import load_family_source_context, MAX_SELECTED_BYTES
+            from .runtime_git_identity import runtime_git_sha
+            market.frozen_intermarket_sources = []
+            try:
+                request = {'instrument': market.instrument_code,
+                           'captured_ts': market.frozen_inputs_captured_ts}
+                market.intermarket_release_sha = runtime_git_sha()
+                bundle = load_family_source_context(engine, request, expected_sha=market.intermarket_release_sha)
+                records = bundle['edge_family_sources'].get('intermarket', [])
+                market.frozen_intermarket_sources = _bounded_copy(records, [2000, MAX_SELECTED_BYTES])
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                market.intermarket_freeze_reason = 'INTERMARKET_INPUT_FREEZE_UNAVAILABLE'
         runtime=getattr(engine,'decision_metric_runtime',None)
         if runtime is not None:
             current=runtime.context_at(market.instrument_code,market.frozen_inputs_captured_ts)

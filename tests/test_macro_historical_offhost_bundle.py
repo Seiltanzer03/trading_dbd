@@ -666,6 +666,23 @@ def test_historical_bundle_accepts_hashed_official_alfred_vintage():
     assert offhost.validate_bundle(bundle, expected_sha=SHA, now=NOW) is bundle
 
 
+def test_alfred_cpi_missing_shutdown_reference_does_not_discard_valid_monthly_values():
+    sample = {
+        'CPIAUCSL': {'2026-08': 100., '2026-09': 101., '2026-10': 102.},
+        'CPILFESL': {'2026-08': 200., '2026-09': 202., '2026-10': 204.},
+        'CPIAUCNS': {'2026-10': 102.},
+        'CPILFENS': {'2026-10': 204.},
+    }
+    result = build_vintage_payload(family='CPI', period='2026-10', release_date='2026-11-10', values=sample)
+    assert result['headline_mom_pct'] == pytest.approx((102/101-1)*100)
+    assert result['core_mom_pct'] == pytest.approx((204/202-1)*100)
+    assert result['headline_yoy_pct'] is None
+    assert result['core_yoy_pct'] is None
+    with pytest.raises(KeyError):
+        build_vintage_payload(family='CPI', period='2026-10', release_date='2026-11-10',
+                              values={**sample, 'CPIAUCNS': {}})
+
+
 def test_alfred_vintage_rejects_foreign_calendar():
     calendar = '{"events":[{"title":"1 release","start":"2025-08-12"}]}'
     with pytest.raises(ValueError, match="CALENDAR_SOURCE_INVALID"):

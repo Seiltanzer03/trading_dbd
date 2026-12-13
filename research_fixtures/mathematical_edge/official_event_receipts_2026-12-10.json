@@ -1,0 +1,110 @@
+{
+  "contract_version": "retained-official-event-receipts-v1",
+  "releases": [
+    {
+      "kind": "cpi",
+      "published_at": 1791981000.0,
+      "received_at": 1796886194.7885804,
+      "source_url": "https://www.bls.gov/news.release/archives/cpi_10142026.htm",
+      "body_sha256": "59b3b9a859f0788d4e1e43c2c3bf225aa5b686346f9123ec9ea697e1a460f034"
+    },
+    {
+      "kind": "ppi",
+      "published_at": 1792067400.0,
+      "received_at": 1796886194.4127328,
+      "source_url": "https://www.bls.gov/news.release/archives/ppi_10152026.htm",
+      "body_sha256": "9d4b38cde8a069e3c4451ca122cea5df1b892183bc980bd4ff1967accd74d357"
+    },
+    {
+      "kind": "ximpim",
+      "published_at": 1792153800.0,
+      "received_at": 1796886194.0181494,
+      "source_url": "https://www.bls.gov/news.release/archives/ximpim_10162026.htm",
+      "body_sha256": "eafed2fd3dcf1d1708253fd23ada008d2aaba97fd4051e9521c85d4f97d3fc4c"
+    },
+    {
+      "kind": "fomc",
+      "published_at": 1793210400.0,
+      "received_at": 1796886193.9666152,
+      "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261028a.htm",
+      "body_sha256": "263a04bc763095879c809e1d29b837beb615b1f181532052d37168209cd3becc"
+    },
+    {
+      "kind": "eci",
+      "published_at": 1793363400.0,
+      "received_at": 1796886189.9630167,
+      "source_url": "https://www.bls.gov/news.release/archives/eci_10302026.htm",
+      "body_sha256": "d3534aca008fc8a9e88b1bf73b37a362fbcff381cc5ae024ed10204162eb4140"
+    },
+    {
+      "kind": "jolts",
+      "published_at": 1793718000.0,
+      "received_at": 1796886189.6121912,
+      "source_url": "https://www.bls.gov/news.release/archives/jolts_11032026.htm",
+      "body_sha256": "be8ee748b8ed5513f4c83af89331f626db484c4e589f9488c47b38f4c4f135c2"
+    },
+    {
+      "kind": "prod2",
+      "published_at": 1793885400.0,
+      "received_at": 1796886189.2662575,
+      "source_url": "https://www.bls.gov/news.release/archives/prod2_11052026.htm",
+      "body_sha256": "d3095de960237f4051b4cf1a5a37005ded9eca0a62685e1369e76e360bc3dd9f"
+    },
+    {
+      "kind": "empsit",
+      "published_at": 1793971800.0,
+      "received_at": 1796886188.9151282,
+      "source_url": "https://www.bls.gov/news.release/archives/empsit_11062026.htm",
+      "body_sha256": "ca6ae3e9d590183c56ab6040076f0f12c6cd712f8c5416f47c4cbd96df292346"
+    },
+    {
+      "kind": "cpi",
+      "published_at": 1794317400.0,
+      "received_at": 1796886188.6065676,
+      "source_url": "https://www.bls.gov/news.release/archives/cpi_11102026.htm",
+      "body_sha256": "f7eb0a8d92b7eb1cb094d8d9fabf863b4f5d566129d3a786264a92411edefdda"
+    },
+    {
+      "kind": "ppi",
+      "published_at": 1794576600.0,
+      "received_at": 1796886188.218108,
+      "source_url": "https://www.bls.gov/news.release/archives/ppi_11132026.htm",
+      "body_sha256": "e9dd0bfd2f2bae7cb24bfef96f0052fa8027e785e3458ee1a23543ce8a081633"
+    },
+    {
+      "kind": "ximpim",
+      "published_at": 1794922200.0,
+      "received_at": 1796886187.8608153,
+      "source_url": "https://www.bls.gov/news.release/archives/ximpim_11172026.htm",
+      "body_sha256": "85b1787df8c22de8de913c64b0b3e6cc2f6463817856f9d5514118e79cd7eb2e"
+    },
+    {
+      "kind": "jolts",
+      "published_at": 1796137200.0,
+      "received_at": 1796886187.5546343,
+      "source_url": "https://www.bls.gov/news.release/archives/jolts_12012026.htm",
+      "body_sha256": "b6307e937924ea1d14dfe357b8521954628d63b24571213159d8f26e63b6806b"
+    },
+    {
+      "kind": "empsit",
+      "published_at": 1796391000.0,
+      "received_at": 1796886187.1772926,
+      "source_url": "https://www.bls.gov/news.release/archives/empsit_12042026.htm",
+      "body_sha256": "d8afbf10f318a8cef9a048fa240ddf2006fbff2a2252d417041f027f474d8089"
+    },
+    {
+      "kind": "prod2",
+      "published_at": 1796736600.0,
+      "received_at": 1796886187.114885,
+      "source_url": "https://www.bls.gov/news.release/archives/prod2_12082026.htm",
+      "body_sha256": "a11a0c772682941c57a3ed7a758485733bce956f03cc2bc72ba91e20e90953e9"
+    },
+    {
+      "kind": "fomc",
+      "published_at": 1796842800.0,
+      "received_at": 1796886183.0350692,
+      "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261209a.htm",
+      "body_sha256": "396df9e8cf8ccde4c166e17fc396910fa619b056f47af90b6ef2ec9a4b240cce"
+    }
+  ]
+}

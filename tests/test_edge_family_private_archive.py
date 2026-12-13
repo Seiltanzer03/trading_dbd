@@ -151,7 +151,8 @@ def test_versioned_bucket_is_refused_before_write():
     assert not client.objects
 
 
-@pytest.mark.parametrize('suffix', [b'trailing', gzip.compress(b'second member')])
+@pytest.mark.parametrize('suffix', [b'trailing', gzip.compress(b'second member', mtime=0)],
+                         ids=['trailing-bytes', 'gzip-member'])
 def test_verified_compressed_hash_cannot_hide_trailing_gzip_members(suffix):
     client = MemoryStore()
     receipt = save(client)

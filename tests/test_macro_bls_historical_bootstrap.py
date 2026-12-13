@@ -68,6 +68,30 @@ CPI_HTML = """
 </body></html>
 """
 
+
+def test_cpi_archive_missing_annual_columns_do_not_shift_monthly_values():
+    html = (CPI_HTML.replace('JULY 2025', 'OCTOBER 2026')
+            .replace('<td>2.7</td>', '<td>-</td>').replace('<td>3.1</td>', '<td>-</td>'))
+    result = parse_cpi_archive(html, expected_period='2026-10')
+    assert result['headline_mom_pct'] == .2
+    assert result['core_mom_pct'] == .3
+    assert result['headline_yoy_pct'] is None
+    assert result['core_yoy_pct'] is None
+
+
+def test_legacy_shifted_cpi_columns_are_excluded_from_historical_features():
+    runtime = _Runtime()
+    store = BLSHistoricalReleaseStore(runtime)
+    spec = BLSReleaseSpec(family='CPI', period='2026-10', published_at=1794317400.,
+                          source_url='https://www.bls.gov/news.release/archives/cpi_11102026.htm')
+    store.ingest(spec, html='<table>legacy row</table>', fetched_at=spec.published_at + 1,
+                 payload={'family':'CPI', 'period':'2026-10', 'headline_yoy_pct':.4, 'core_yoy_pct':.3})
+    latest = store.latest_admissible('CPI', spec.published_at + 2)
+    assert latest['reason'] == 'BLS_ARCHIVE_CPI_COLUMNS_MISALIGNED'
+    features, _ = historical_feature_records_from_runtime(runtime, instrument='NAS100',
+                                                          t0=spec.published_at + 2, horizon=15)
+    assert features == {}
+
 ATOM_CPI = """<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
 <title>Consumer Price Index</title><id>https://www.bls.gov/feed/cpi.rss</id>

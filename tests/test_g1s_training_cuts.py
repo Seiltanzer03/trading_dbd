@@ -111,3 +111,36 @@ def test_every_new_model_links_to_exact_immutable_training_manifest(tmp_path, mo
                     (cut["cut_id"],))
     finally:
         passive.close(); cache.close()
+
+
+def test_training_scans_do_not_own_the_live_collector_mutex(tmp_path, monkeypatch):
+    from seiltanzer.g1_short_horizon_calibration import _safe_raw_rows
+    from seiltanzer.g1_short_horizon_continuous_learning import _rows
+    from seiltanzer.g1_short_horizon_cut_refinement import _manifest
+
+    class NoLiveLock:
+        def __enter__(self):
+            raise AssertionError('training blocked live observations')
+
+        def __exit__(self, *_args):
+            pass
+
+    rt, passive, cache = _runtime(tmp_path)
+    try:
+        obs, *rest = _insert_resolved(rt, suffix='1', ts=1700000000., direction='UP')
+        expected = rt._resolved_eligible(15)
+        monkeypatch.setattr(rt, '_lock', NoLiveLock())
+        assert rt._resolved_eligible(15) == expected
+        assert _rows(rt, 15)[0]['observation_id'] == obs
+        assert _manifest(rt, 15) == [dict(observation_id=obs, t0_sha256=rest[0], resolution_sha256=rest[1])]
+        assert _safe_raw_rows(rt) == []
+        with _g1s.training_reader(rt) as reader:
+            assert reader is not rt._conn
+            assert reader.execute("SELECT storage_json_text('{}')").fetchone()[0] == '{}'
+            with pytest.raises(sqlite3.OperationalError, match='readonly'):
+                reader.execute('CREATE TABLE forbidden(id)')
+        with pytest.raises(sqlite3.ProgrammingError):
+            reader.execute('SELECT 1')
+    finally:
+        passive.close()
+        cache.close()

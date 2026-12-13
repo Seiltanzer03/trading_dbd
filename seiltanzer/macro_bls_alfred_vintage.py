@@ -22,7 +22,9 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from .macro_bls_historical_bootstrap import BLSReleaseSpec, FAMILIES, _period
+from .macro_bls_historical_bootstrap import (
+    BLSReleaseSpec, CPI_OMITTED_ANNUAL_COMPARISON_PERIOD, FAMILIES, _period,
+)
 
 
 SOURCE_KIND = "OFFICIAL_FED_ALFRED_BLS_VINTAGE"
@@ -188,6 +190,13 @@ def _pct(current: float, previous: float) -> float:
     return (current / previous - 1.0) * 100.0
 
 
+def _cpi_annual_change(series: dict[str, float], period: str, year_ago: str) -> float | None:
+    current = series[period]
+    if period == CPI_OMITTED_ANNUAL_COMPARISON_PERIOD and year_ago not in series:
+        return None
+    return _pct(current, series[year_ago])
+
+
 def build_vintage_payload(
     *, family: str, period: str, release_date: str,
     values: dict[str, dict[str, float]],
@@ -210,10 +219,8 @@ def build_vintage_payload(
             "family": family, "period": period,
             "headline_mom_pct": headline_mom,
             "core_mom_pct": core_mom,
-            "headline_yoy_pct": _pct(
-                values["CPIAUCNS"][period], values["CPIAUCNS"][year_ago]),
-            "core_yoy_pct": _pct(
-                values["CPILFENS"][period], values["CPILFENS"][year_ago]),
+            "headline_yoy_pct": _cpi_annual_change(values["CPIAUCNS"], period, year_ago),
+            "core_yoy_pct": _cpi_annual_change(values["CPILFENS"], period, year_ago),
             "headline_mom_change_pp": headline_mom - prior_headline_mom,
             "core_mom_change_pp": core_mom - prior_core_mom,
         }
