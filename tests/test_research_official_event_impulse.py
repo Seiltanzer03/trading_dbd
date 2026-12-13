@@ -62,3 +62,32 @@ def test_retained_releases_keep_actual_clocks_on_provider_denial_and_reject_a_co
     assert releases[0] == live and len(releases) == 15 and conflicts == []
     releases, conflicts = merge_publications(retained, [{**live, 'published_at':live['published_at']+300}])
     assert len(releases) == 14 and conflicts == [original['source_url']]
+
+
+def test_validation_and_test_never_split_a_release_for_either_fit(monkeypatch):
+    from scripts import research_official_event_impulse as study
+    import numpy as np
+
+    releases = [{'published_at': 1794000000 + 86400*i, 'kind':'cpi'} for i in range(14)]
+    bars = [{'bar_end_ts': row['published_at'] + 300*i, 'close': 200 + (i % 5)*0.02}
+            for row in releases for i in range(-12, 52)]
+    source = dict(instrument='NAS100', provider='TradingView chart', ticker='OANDA:NAS100USD',
+                  source_sha256='0'*64, received_ts=bars[-1]['bar_end_ts'], bars=bars)
+    observed = []
+    fit = study._fit_family
+
+    def check(*args, **kwargs):
+        data = kwargs['datasets_override'][15]
+        bounds = kwargs.get('boundaries_override')
+        assert len(data['times']) == 210
+        assert bounds and len(set(bounds)) == 4
+        for stamp in bounds:
+            idx = np.searchsorted(data['times'], stamp)
+            assert data['groups'][idx-1] != data['groups'][idx]
+        observed.append(bounds)
+        return fit(*args, **kwargs)
+
+    monkeypatch.setattr(study, '_fit_family', check)
+    result = study.evaluate(source, source['received_ts'], releases)
+    assert len(observed) == 2 and observed[0] == observed[1]
+    assert [row['test_n'] for row in result['test_releases']] == [15, 15, 15]

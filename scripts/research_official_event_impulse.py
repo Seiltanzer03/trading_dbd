@@ -234,14 +234,24 @@ def evaluate(source, cutoff, publications):
     stamp_by_window = np.array([int(group[0]) for group in data['groups']])
     provenance = {key: source[key] for key in ('provider', 'ticker', 'source_sha256', 'received_ts')}
     fit_args = (code, 'event', source['bars'], cutoff, (HORIZON,), None, None, provenance)
-    model = _fit_family(*fit_args, datasets_override={HORIZON: data}, feature_variation_required=True)
+    # Choose the grid once before scoring. A release supplies multiple 15m
+    # windows, so the first origin of its group must start each new fold.
+    boundaries = []
+    if len(stamp_by_window):
+        for fraction in (.4, .55, .7, .8):
+            group = stamp_by_window[int(len(stamp_by_window) * fraction)]
+            start = np.searchsorted(stamp_by_window, group, side='left')
+            boundaries.append(float(data['times'][start]))
+    options = dict(boundaries_override=boundaries, feature_variation_required=True)
+    model = _fit_family(*fit_args, datasets_override={HORIZON: data}, **options)
     result = {'status':model['status'], 'observation_n':len(stamp_by_window),
-              'release_n':len(set(stamp_by_window)), 'source':provenance}
+              'release_n':len(set(stamp_by_window)), 'source':provenance,
+              'validation_time_boundaries':boundaries}
     fit = model.get('heads', {}).get('movement', {})
     if 'head' not in fit:
         return {**result, 'reason':model.get('reason') or fit.get('reason')}
     timing_data = {**data, 'x':data['x'][:, :1], 'feature_names':data['feature_names'][:1]}
-    timing_model = _fit_family(*fit_args, datasets_override={HORIZON: timing_data}, feature_variation_required=True)
+    timing_model = _fit_family(*fit_args, datasets_override={HORIZON: timing_data}, **options)
     timing_gain = timing_model.get('heads', {}).get('movement', {}).get('test_gain_mbit')
     mask = data['times'] >= fit['test_start_ts']
     head = fit['head']
