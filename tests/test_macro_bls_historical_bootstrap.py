@@ -474,3 +474,41 @@ def test_table_cache_is_bound_to_current_connection():
     finally:
         original.close()
         runtime._conn.close()
+
+
+def test_latest_bls_keeps_committed_vintage_visible_during_collector_write(tmp_path):
+    path = tmp_path / 'collector.db'
+    writer = sqlite3.connect(path)
+    try:
+        assert writer.execute('PRAGMA journal_mode=WAL').fetchone()[0] == 'wal'
+        runtime = SimpleNamespace(_conn=writer, _lock=threading.Lock(),
+                                  _training_database_path=str(path))
+        store = BLSHistoricalReleaseStore(runtime)
+        spec = BLSReleaseSpec(family='CPI', period='2025-07', published_at=100.,
+                              source_url='https://www.bls.gov/news.release/archives/cpi_08122025.htm')
+        store.ingest(spec, html=CPI_HTML, fetched_at=200.,
+                     payload=parse_cpi_archive(CPI_HTML, expected_period='2025-07'))
+        with runtime._lock:
+            writer.execute('BEGIN IMMEDIATE')
+            writer.execute("""INSERT INTO macro_bls_historical_releases
+                SELECT 'pending',family,'2025-08',source_url,300.,301.,payload_json,
+                       source_sha256,contract_version,301. FROM macro_bls_historical_releases""")
+            assert store.latest_admissible('CPI', 99.)['reason'] == 'NO_ARCHIVE_RELEASE_BEFORE_T0'
+            observed = store.latest_admissible('CPI', 302.)
+            assert observed['status'] == 'VALID' and observed['period'] == '2025-07'
+            assert writer.in_transaction
+            writer.rollback()
+    finally:
+        writer.close()
+
+
+def test_unavailable_bls_reader_never_creates_a_database_or_falls_back_to_writer(tmp_path):
+    runtime = _Runtime()
+    try:
+        store = BLSHistoricalReleaseStore(runtime)
+        missing = tmp_path / 'missing.db'
+        runtime._training_database_path = str(missing)
+        assert store.latest_admissible('NFP', 123.)['reason'] == 'BLS_HISTORICAL_READ_UNAVAILABLE'
+        assert not missing.exists()
+    finally:
+        runtime._conn.close()

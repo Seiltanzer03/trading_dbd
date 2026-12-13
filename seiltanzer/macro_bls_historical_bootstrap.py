@@ -22,6 +22,7 @@ import hashlib
 import json
 import math
 import re
+import sqlite3
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -660,6 +661,17 @@ class BLSHistoricalReleaseStore:
                 "published_at": published_at}
 
     def latest_admissible(self, family: str, captured_ts: float) -> dict[str, Any]:
+        # A long collector transaction is not evidence that the archive
+        # table is missing. The file-backed API sees committed rows only.
+        if family in FAMILIES and getattr(self.runtime, "_training_database_path", None):
+            from .g1_short_horizon_runtime import training_reader
+            try:
+                with training_reader(self.runtime) as reader:
+                    row = _lookup_release(reader, family, captured_ts)
+            except sqlite3.Error:
+                return {"status": "UNAVAILABLE", "family": family,
+                        "reason": "BLS_HISTORICAL_READ_UNAVAILABLE"}
+            return _release_result(row, family)
         return _latest_historical_release(self.runtime, family, captured_ts)
 
     def status(self) -> dict[str, Any]:
@@ -730,13 +742,21 @@ def _latest_historical_release(runtime: Any, family: str,
         return {"status": "UNAVAILABLE", "family": family,
                 "reason": "NO_HISTORICAL_BLS_TABLE"}
     with runtime._lock:
-        row = runtime._conn.execute(
-            "SELECT release_id,period,source_url,published_at,fetched_at,payload_json,"
-            "source_sha256,contract_version FROM macro_bls_historical_releases "
-            "WHERE family=? AND published_at<=? "
-            "ORDER BY published_at DESC,created_ts DESC LIMIT 1",
-            (family, float(captured_ts)),
-        ).fetchone()
+        row = _lookup_release(runtime._conn, family, captured_ts)
+    return _release_result(row, family)
+
+
+def _lookup_release(connection: sqlite3.Connection, family: str, captured_ts: float):
+    return connection.execute(
+        "SELECT release_id,period,source_url,published_at,fetched_at,payload_json,"
+        "source_sha256,contract_version FROM macro_bls_historical_releases "
+        "WHERE family=? AND published_at<=? "
+        "ORDER BY published_at DESC,created_ts DESC LIMIT 1",
+        (family, float(captured_ts)),
+    ).fetchone()
+
+
+def _release_result(row: Any, family: str) -> dict[str, Any]:
     if row is None:
         return {"status": "UNAVAILABLE", "family": family,
                 "reason": "NO_ARCHIVE_RELEASE_BEFORE_T0"}

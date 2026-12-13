@@ -61,3 +61,22 @@ def test_deploy_status_requires_both_offhost_dispatches():
     assert statuses["env"]["SOURCEREFRESH"] == "${{ steps.sourcerefresh.outcome }}"
     assert '[ "$SOURCEREFRESH" = "success" ]' in statuses["run"]
     assert '[ "$MATHREFRESH" = "success" ]' in statuses["run"]
+
+
+def test_live_verification_retries_without_refitting_or_republishing_models():
+    jobs = workflow('mathematical-edge.yml')['jobs']
+    fitting = jobs['working-model']
+    verify = jobs['verify-live']
+    assert verify['needs'] == 'working-model'
+    assert verify['if'] == "github.event_name != 'pull_request' && github.ref == 'refs/heads/main'"
+    assert not verify.get('continue-on-error')
+    assert verify['timeout-minutes'] <= 10
+    assert verify['env']['EXPECTED_SHA'] == fitting['env']['EXPECTED_SHA']
+    assert verify['steps'][0]['with']['ref'] == '${{ env.EXPECTED_SHA }}'
+    command = next(step for step in verify['steps'] if '--family-runtime' in step.get('run', ''))
+    assert '--expected-sha "$EXPECTED_SHA"' in command['run']
+    assert not command.get('continue-on-error')
+    assert all('publish_active_edge_report' not in step.get('run', '') for step in verify['steps'])
+    assert all('--family-runtime' not in step.get('run', '') for step in fitting['steps'])
+    assert any('official_event_impulse_research.json' in step.get('with', {}).get('path', '')
+               for step in fitting['steps'])
