@@ -138,17 +138,20 @@ def _history_rows(code, family, history, captured):
     return {cutoff: row for cutoff, row in result.items() if cutoff not in ambiguous}
 
 
-def market_dataset(code, family, bars, captured, horizon, *, related=None, history=None):
+def market_dataset(code, family, bars, captured, horizon, *, related=None, history=None, bar_minutes=5):
+    if bar_minutes != 5 and not (family == 'session' and bar_minutes == 15 and horizon % 15 == 0):
+        raise ValueError('FAMILY_TARGET_INTERVAL_INVALID')
+    seconds = bar_minutes * 60
     bars = sorted([b for b in bars if b['bar_end_ts'] <= captured], key=lambda b: b['bar_end_ts'])
     xs, ys, times, ends, groups, names = [], [], [], [], [], None
-    steps, last_end = horizon // 5, -1
+    steps, last_end = horizon // bar_minutes, -1
     observations = _history_rows(code, family, history, captured) if history is not None else {}
     observation_times = sorted(observations)
     for i in range(len(bars) - steps):
         start, end = bars[i]['bar_end_ts'], bars[i + steps]['bar_end_ts']
         if start < last_end or end - start != horizon * 60:
             continue
-        if any(bars[j+1]['bar_end_ts'] - bars[j]['bar_end_ts'] != 300 for j in range(i, i+steps)):
+        if any(bars[j+1]['bar_end_ts'] - bars[j]['bar_end_ts'] != seconds for j in range(i, i+steps)):
             continue
         if family == 'session':
             features, group = session_features(code, start), (str(start),)
@@ -278,7 +281,7 @@ def _fit_family(code, family, bars, captured, horizons, related, history, source
 
 def train_market_families(sources, captured, *, horizons=SEARCH_HORIZONS, feature_history=None,
                          macro_archive=None, related_sources=None, family_target_sources=None,
-                          futures_flow_sources=None, treasury_archive=None):
+                          futures_flow_sources=None, treasury_archive=None, event_receipts=None, event_series=None):
     if number(captured) is None or captured <= 0 or not horizons or any(h not in SEARCH_HORIZONS for h in horizons):
         raise ValueError('INVALID_CAPTURE_OR_HORIZON')
     if not isinstance(sources, list) or len(sources) > 32:
@@ -379,7 +382,8 @@ def train_market_families(sources, captured, *, horizons=SEARCH_HORIZONS, featur
                         else:
                             from .edge_family_event_archive import fit_archive_events
                             rows[family]=fit_archive_events(code,bars,captured,horizons,macro_archive,provenance,
-                                target_source=source)
+                                target_source=source,event_receipts=event_receipts,
+                                event_series=event_series.get(code) if isinstance(event_series,dict) else None)
                         continue
                 if family not in {'session', 'intermarket'} and observations is None:
                     rows[family] = {'status': 'HISTORICAL_FEATURES_UNAVAILABLE',
@@ -637,6 +641,25 @@ def frozen_model(item):
     except (ValueError,TypeError,UnicodeError,zlib.error):return None
 
 
+def _uses_treasury_carry(model):
+    if model['family_id'] != 'value_carry':
+        return False
+    from .edge_family_treasury_factors import FIELDS
+    names = {name for head in model['heads'].values() if 'head' in head for name in head['feature_names']}
+    return bool(names) and names.issubset(FIELDS.values())
+
+
+def _live_curve(model, snapshot, code, cutoff):
+    block = snapshot.get('treasury_context_v1')
+    if 'treasury_macro_archive' in model:
+        from .edge_family_treasury_macro import live_treasury_macro
+        return live_treasury_macro(block, code=code, cutoff=cutoff)
+    from .edge_family_treasury_factors import treasury_observation
+    curve = treasury_observation(block, code=code, cutoff=cutoff)
+    if curve is not None:
+        return {key:curve[key] for key in ('features','feature_provenance')}
+
+
 def attach_market_family_context(engine, snapshot):
     """Bounded local read; freeze actual model inputs before current LLM."""
     import json
@@ -752,13 +775,12 @@ def attach_market_family_context(engine, snapshot):
                 'max_age_sec': 900., 'quality': 1., 'dependency_group': 'price_path'} for name in features}
         else:
             features, proof = facts[family]['features'], facts[family]['feature_provenance']
-            if family == 'macro' and 'treasury_macro_archive' in model:
-                from .edge_family_treasury_macro import live_treasury_macro
-                macro = live_treasury_macro(snapshot.get('treasury_context_v1'), code=code, cutoff=cutoff)
-                if macro is None:
+            if 'treasury_macro_archive' in model or _uses_treasury_carry(model):
+                curve = _live_curve(model, snapshot, code, cutoff)
+                if curve is None:
                     context.setdefault('rejected_models', {})[family] = 'CURRENT_OFFICIAL_TREASURY_CURVE_UNAVAILABLE'
                     continue
-                features, proof = macro['features'], macro['feature_provenance']
+                features, proof = curve['features'], curve['feature_provenance']
             if family=='order_flow' and 'public_trade_flow_archive' in model:
                 from .edge_family_futures_flow import CONTRACT as FUTURES_FLOW_CONTRACT, live_futures_flow
                 if model['public_trade_flow_archive']['contract_version'] == FUTURES_FLOW_CONTRACT:
@@ -882,10 +904,9 @@ def market_family_evidence(snapshot, families):
             row['forecast_rejections'].append({'reason': 'MARKET_FEATURE_CLOCK_OR_PROVENANCE_INVALID'}); continue
         if family == 'session' and features != session_features(code, origin):
             row['forecast_rejections'].append({'reason': 'MARKET_SESSION_FEATURE_CONTRACT_INVALID'}); continue
-        is_treasury_macro = 'treasury_macro_archive' in model
-        if is_treasury_macro:
-            from .edge_family_treasury_macro import live_treasury_macro
-            expected = live_treasury_macro(snapshot.get('treasury_context_v1'), code=code, cutoff=cutoff)
+        uses_curve = 'treasury_macro_archive' in model or _uses_treasury_carry(model)
+        if uses_curve:
+            expected = _live_curve(model, snapshot, code, cutoff)
             if expected != {'features': features, 'feature_provenance': proof}:
                 row['forecast_rejections'].append({'reason': 'MARKET_TREASURY_CURVE_RECEIPT_MISMATCH'})
                 continue
@@ -914,7 +935,9 @@ def market_family_evidence(snapshot, families):
             forecast_unexpired = final_capture is not None and final_capture < origin + 60.*head['horizon_minutes']
             if reference is not None:
                 forecast_unexpired=forecast_unexpired and final_capture<reference['observed_ts']+900
-            if is_treasury_macro or family == 'intermarket':
+            if uses_curve:
+                forecast_unexpired = forecast_unexpired and final_capture < float(snapshot['treasury_context_v1']['stale_after'])
+            if uses_curve or family == 'intermarket':
                 forecast_unexpired = forecast_unexpired and all(
                     final_capture <= meta['observed_ts'] + meta['max_age_sec'] for meta in proof.values())
             predictions[name]['forecast_expired'] = not forecast_unexpired
@@ -961,6 +984,7 @@ def market_family_evidence(snapshot, families):
                        or name == 'movement' and predictions[name]['horizon_minutes'] == horizon]
         expiry = min(origin+60.*predictions[name]['horizon_minutes'] for name in score_heads)
         if reference is not None:expiry=min(expiry,reference['observed_ts']+900)
+        if uses_curve:expiry=min(expiry, float(snapshot['treasury_context_v1']['stale_after']))
         components.append({'component_id':'mathematical_edge', 'instrument':code, 'available':True,
             'scores':scores, 'quality':min(qualities), 'family_ids':[family],
             'model_version':model['model_sha256'], 'source_ids':sorted({m['source_id'] for m in metas}),

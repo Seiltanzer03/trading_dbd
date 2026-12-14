@@ -419,3 +419,32 @@ def test_ism_registry_ids_become_historically_available_without_changing_id_univ
     assert definitions["macro.ism_manufacturing_pmi"].historical_availability == "AVAILABLE"
     assert definitions["macro.ism_services_pmi_change_pp"].historical_availability == "AVAILABLE"
     assert "macro.ism_manufacturing_new_orders" not in after_ids
+
+
+def test_ism_api_reads_committed_snapshot_during_writer_transaction(tmp_path):
+    runtime = _Runtime()
+    runtime._conn.close()
+    runtime._training_database_path = tmp_path / "archive.db"
+    runtime._conn = sqlite3.connect(runtime._training_database_path)
+    runtime._conn.execute("PRAGMA journal_mode=WAL")
+    store = ISMHistoricalReleaseStore(runtime)
+    family = "ISM_MANUFACTURING"
+    row = store.ingest(
+        _parse(JUNE_MFG_HTML, family=family, period="2025-06", url=JUNE_MFG_URL),
+        html=JUNE_MFG_HTML, fetched_at=2_000_000_000.0, require_previous=False)
+    t0 = row["published_at"]
+    try:
+        with runtime._lock:
+            runtime._conn.execute("""INSERT INTO macro_ism_historical_releases
+                SELECT 'pending',family,'2025-07',source_url,published_at+1,fetched_at,55,
+                    NULL,NULL,source_sha256,payload_json,contract_version,created_ts+1
+                FROM macro_ism_historical_releases""")
+            assert store.latest_admissible(family, t0 + 1)["pmi"] == 49.0
+            assert store.latest_admissible(family, t0 - 1)["reason"] == "NO_ISM_ROUNDUP_BEFORE_T0"
+            assert store.latest_admissible(family, float("nan"))["reason"] == "INVALID_T0"
+            runtime._training_database_path = tmp_path / "missing.db"
+            assert store.latest_admissible(family, t0)["reason"] == "ISM_HISTORICAL_READ_UNAVAILABLE"
+            assert not runtime._training_database_path.exists()
+    finally:
+        runtime._conn.rollback()
+        runtime._conn.close()

@@ -127,3 +127,14 @@ def test_boundary_crossing_response_does_not_promote_a_bar_requested_before_clos
     assert source['request_started_ts']==T0-1
     assert source['observed_ts']==T0-300
     assert module().validate_reference_series(source,'XAU',T0+1,runtime=True) is not None
+
+
+def test_quarter_hour_reference_is_archival_only_and_never_uses_an_open_bar():
+    source, socket = fetch(Socket(rows=[[T0-900,100,102,99,101],[T0,101,103,99,102]]), interval='15m')
+    assert [row['bar_end_ts'] for row in source['bars']] == [T0]
+    assert any('create_series' in x and '"15",4800' in x for x in socket.sent)
+    validate = module().validate_reference_series
+    assert validate(source, 'XAU', T0, interval='15m', training=True) is None
+    assert validate(source, 'XAU', T0+30, interval='15m', runtime=True)
+    assert validate(source, 'XAU', T0+30, runtime=True)
+    assert validate(source, 'XAU', T0, interval='15m')

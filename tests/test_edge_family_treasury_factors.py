@@ -315,3 +315,41 @@ def test_same_curve_dependency_is_derived_even_if_optional_purge_id_was_not_seri
     for proof in points[0]['feature_provenance'].values():proof.pop('purge_dependency_id')
     rows=list(_history_rows('JPY100','value_carry',points,cutoff).values())
     assert len(rows)==2 and set(rows[0]['group']) & set(rows[1]['group'])
+
+
+def test_trained_carry_depends_on_same_curve_and_expires_at_its_deadline(tmp_path, monkeypatch):
+    from seiltanzer.edge_family_market import attach_market_family_context, family_runtime_status, train_market_families
+    from test_edge_family_market import runtime, source
+    engine, snapshot, report, path = runtime(tmp_path, monkeypatch)
+    raw = source(n=4800)
+    history = []
+    for i, bar in enumerate(raw['bars'][::288]):
+        t = bar['bar_end_ts']
+        block = treasury()
+        for row in [block, *block['features'].values()]:
+            row.update(published_at=t-300, fetched_at=t, asof=t, stale_after=t+86400)
+        block['captured_ts'] = t
+        block['features']['rates.us02y_yield']['value'] += i/100
+        block['features']['rates.us10y_yield']['value'] += i/100
+        history.append(helper()(block,code='NAS100',cutoff=t))
+    matrix = train_market_families([raw],T0,horizons=(15,),feature_history={'NAS100':{'value_carry':history}})
+    assert matrix['NAS100']['value_carry']['status'] == 'TRAINED'
+    report['family_market_models'] = matrix
+    path.write_text(json.dumps(report))
+    def status():
+        return family_runtime_status(snapshot)['families']['value_carry']
+    attach_market_family_context(engine,snapshot)
+    assert status()['reason'] == 'CURRENT_OFFICIAL_TREASURY_CURVE_UNAVAILABLE'
+    curve = treasury()
+    for row in [curve, *curve['features'].values()]:
+        row['stale_after'] = T0 + 30
+    snapshot['treasury_context_v1'] = curve
+    attach_market_family_context(engine,snapshot)
+    assert status()['forecast_available_at_capture'] is True
+    snapshot['captured_ts'] = T0+30
+    assert status()['forecast_available_at_capture'] is False
+    assert status()['preference_available_at_capture'] is False
+    snapshot['captured_ts'] = T0
+    curve['features']['rates.us10y_yield']['value'] += .1
+    curve['features']['rates.curve_2s10s']['value'] += .1
+    assert status()['reason'] == 'MARKET_TREASURY_CURVE_RECEIPT_MISMATCH'
