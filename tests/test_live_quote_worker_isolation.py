@@ -59,12 +59,17 @@ def test_price_and_canonical_ticks_progress_while_research_executor_is_full(
                     while loop.time() < deadline and (
                         len(price_calls) < 2
                         or app.state.live_tick_snapshot['build_n'] < 2
+                        or app.state.live_state_snapshot['build_n'] < 2
                     ):
                         await asyncio.sleep(.01)
                     assert len(price_calls) >= 2, (
                         'fresh quote polling queued behind background research')
                     assert app.state.live_tick_snapshot['build_n'] >= 2, (
                         'canonical tick publication queued behind background research')
+                    assert app.state.live_state_snapshot['build_n'] >= 2, (
+                        'HTTP state publication queued behind background research')
+                    current = app.state.live_state_snapshot['current']
+                    assert current['payload']['tick']['ts'] > initial['ts']
                     assert tick_calls
                     assert app.state.live_tick_snapshot['payload']['ts'] > initial['ts']
                     assert not worker.done(), 'research was released before live progress'

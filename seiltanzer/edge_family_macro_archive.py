@@ -220,11 +220,11 @@ def archive_market_dataset(code, name, bars, captured, horizon, archive):
 
 def fit_archive_macro(code,bars,captured,horizons,archive,source):
     """Select a fixed minimal state on past folds; never on the final test."""
-    from .edge_family_market import market_dataset,_fit_family
+    from .edge_family_market import market_dataset, _fit_family, MIN_FAMILY_OBSERVATIONS, SHORT_HISTORY
     grid=market_dataset(code,'session',bars,captured,min(horizons))
     times=grid['times']
-    if len(times)<180:
-        return {'status':'INSUFFICIENT_HISTORY','reason':'INSUFFICIENT_NONOVERLAPPING_FAMILY_OBSERVATIONS',
+    if len(times) < MIN_FAMILY_OBSERVATIONS:
+        return {'status':'INSUFFICIENT_HISTORY','reason':SHORT_HISTORY,
                 'forecast':None,'training_n':len(times)}
     boundaries=[float(times[int(len(times)*f)]) for f in (.4,.55,.7,.8)]
     candidates=[];audit={};candidate_data={}

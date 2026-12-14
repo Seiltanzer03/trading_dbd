@@ -24,8 +24,9 @@ from seiltanzer.g1_short_horizon_p2e_segmented_persistence import (
 
 
 class _TemporaryRuntime:
-    def __init__(self, path: Path):
-        self._conn = sqlite3.connect(str(path), check_same_thread=False, timeout=30)
+    def __init__(self, path: Path, *, immutable: bool = False):
+        uri = path.resolve().as_uri() + "?mode=ro&immutable=1" if immutable else str(path)
+        self._conn = sqlite3.connect(uri, uri=immutable, check_same_thread=False, timeout=30)
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
 
@@ -44,7 +45,7 @@ def main() -> int:
     output = Path(args.output).resolve()
     with tempfile.TemporaryDirectory(prefix="seiltanzer-p2e-") as temporary:
         database = Path(args.database).resolve() if args.database else Path(temporary) / "research.sqlite3"
-        runtime = _TemporaryRuntime(database)
+        runtime = _TemporaryRuntime(database, immutable=bool(args.database))
         try:
             if args.database:
                 report = run_from_runtime(runtime)

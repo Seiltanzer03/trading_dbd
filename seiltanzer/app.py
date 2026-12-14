@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import math
 import os
 import threading
@@ -56,6 +57,15 @@ def _validate_reference_source(market) -> None:
 # while the research worker is active.
 LIVE_STATE_REFRESH_PERIOD_PRODUCTION_SEC = 10.0
 LIVE_STATE_REFRESH_PERIOD_FAST_SEC = 2.0
+# A generation is normally computed every 1-2 seconds even with markets closed.
+# Bound producer stalls independently of the provider's own quote freshness.
+LIVE_TICK_MAX_AGE_SEC = 120.0
+
+
+def _require_recent_tick(payload: dict) -> None:
+    ts = payload.get("ts")
+    if type(ts) not in (int, float) or not -5 <= time.time() - ts <= LIVE_TICK_MAX_AGE_SEC:
+        raise HTTPException(status_code=503, detail="live tick snapshot expired")
 
 
 def _refresh_management_decision(engine, snapshot: dict, trade: dict) -> dict:
@@ -621,6 +631,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=503,
                 detail="live tick snapshot is warming",
             )
+        _require_recent_tick(payload)
         return payload
 
     # AI/Position Manager must consume this exact immutable generation instead
@@ -664,6 +675,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "setups": _setups_payload(),
             "instruments": instruments_payload,
         }
+        # Journal/ridge reads can outlast the tick they started with. Adopt
+        # only a complete newer generation for the same instrument and trade.
+        # The revision check at publication still rejects concurrent edits.
+        latest = live_tick_snapshot["payload"]
+        if (latest is not None and latest is not tick
+                and latest["ts"] > tick["ts"]
+                and latest.get("instrument") == tick.get("instrument")
+                and latest.get("trade") == tick.get("trade")):
+            payload["tick"] = latest
         return payload, JSONResponse(content=payload).body
 
     # One background owner now materializes the complete ``/api/state``
@@ -725,19 +745,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     async def refresh_live_state(
         tick: dict | None = None, *, expected_revision: int,
+        executor: ThreadPoolExecutor | None = None,
     ) -> dict | None:
         """Serialize one complete generation without blocking the event loop."""
         async with live_state_build_lock:
             if tick is None:
                 tick = materialized_live_tick()
             started = time.monotonic()
-            worker = asyncio.create_task(asyncio.to_thread(
-                build_live_state, tick,
-            ))
+            # A fresh canonical tick alone cannot refresh the cached HTTP
+            # bootstrap when the default pool is occupied by research.
+            worker = asyncio.get_running_loop().run_in_executor(
+                executor, copy_context().run, build_live_state, tick,
+            )
             try:
                 payload, encoded = await asyncio.shield(worker)
             except asyncio.CancelledError:
-                # ``to_thread`` cannot be cancelled once running. Keep the
+                # A thread cannot be cancelled once running. Keep the
                 # single-flight lock until its SQLite reader has really exited
                 # so shutdown and a second refresh cannot race the orphan.
                 while not worker.done():
@@ -822,6 +845,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # so an otherwise responsive terminal does not publish stale quotes.
         live_executor = ThreadPoolExecutor(
             max_workers=3, thread_name_prefix="live-market")
+        state_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="live-state")
         metric_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='decision-metrics')
         source_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='decision-sources')
         reference_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='family-reference')
@@ -844,6 +868,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 'decision_metrics':0.0,'family_sources':0.0,'futures_trade_flow':0.0}
         running: dict[str, asyncio.Task] = {}
         tick_task: asyncio.Task | None = None
+        tick_failures = 0
         state_task: asyncio.Task | None = None
         state_last_finished = 0.0
         state_refresh_period = (
@@ -941,24 +966,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # scheduler. Publish only its completed immutable generation;
                 # retain original market clocks and at most one calculation.
                 if tick_task is not None and tick_task.done():
-                    payload, build_ms = tick_task.result()
-                    tick_task = None
-                    publish_live_tick(payload, build_ms=build_ms)
-                    await broadcast_live_tick(clients, payload)
-                    # Full journal/ridge/setup materialization may wait on
-                    # SQLite. Keep its existing single-flight/cooldown policy.
-                    if (
-                        state_task is None
-                        and (
-                            state_last_finished <= 0.0
-                            or time.monotonic() - state_last_finished
-                            >= state_refresh_period
-                        )
-                    ):
-                        state_task = asyncio.create_task(refresh_live_state(
-                            payload,
-                            expected_revision=live_state_revision(),
-                        ))
+                    finished_tick, tick_task = tick_task, None
+                    try:
+                        payload, build_ms = finished_tick.result()
+                        _require_recent_tick(payload)
+                    except Exception as exc:
+                        # Keep polling all feeds after a failed calculation. Never
+                        # re-stamp or broadcast the last good tick as a new one.
+                        tick_failures += 1
+                        if tick_failures & (tick_failures - 1) == 0:
+                            logging.getLogger(__name__).warning(
+                                "Live tick failed (%s), consecutive failures=%d",
+                                type(exc).__name__, tick_failures,
+                            )
+                    else:
+                        tick_failures = 0
+                        publish_live_tick(payload, build_ms=build_ms)
+                        await broadcast_live_tick(clients, payload)
+                        # Full journal/ridge/setup materialization may wait on
+                        # SQLite. Keep its existing single-flight/cooldown policy.
+                        if (
+                            state_task is None
+                            and (
+                                state_last_finished <= 0.0
+                                or time.monotonic() - state_last_finished
+                                >= state_refresh_period
+                            )
+                        ):
+                            state_task = asyncio.create_task(refresh_live_state(
+                                payload,
+                                expected_revision=live_state_revision(),
+                                executor=state_executor,
+                            ))
                 if tick_task is None:
                     tick_task = asyncio.create_task(calculate_tick())
                 await asyncio.sleep(
@@ -982,6 +1021,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             continue
                     draining.result()
             finally:
+                state_executor.shutdown(wait=True)
                 live_executor.shutdown(wait=True)
                 metric_executor.shutdown(wait=True)
                 source_executor.shutdown(wait=True)
@@ -1031,6 +1071,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ) from exc
         else:
             current = materialized_live_state()
+        _require_recent_tick(current["payload"]["tick"])
         return Response(content=current["encoded"], media_type="application/json")
 
     @app.get("/api/market/bybit")
@@ -1841,8 +1882,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     await ws.close(code=1013)
                     return
                 await asyncio.sleep(0.05)
+            try:
+                first_tick = materialized_live_tick()
+            except HTTPException:
+                await ws.close(code=1013)
+                return
             await asyncio.wait_for(
-                ws.send_json(live_tick_snapshot["payload"]), timeout=2.0,
+                ws.send_json(first_tick), timeout=2.0,
             )
             clients.add(ws)
             while True:

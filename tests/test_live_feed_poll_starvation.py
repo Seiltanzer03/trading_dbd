@@ -115,3 +115,49 @@ def test_shutdown_waits_for_inflight_tick_before_closing_engine(
         assert closed == [True]
 
     asyncio.run(scenario())
+
+
+def test_failed_tick_preserves_generation_and_recovers_without_restart(
+    tmp_path, monkeypatch, caplog,
+):
+    app, initial, started, release, _, polled, counts = _blocked_app(tmp_path, monkeypatch)
+    recovered = deepcopy(initial)
+    recovered['ts'] += 1
+    sent = []
+
+    def intermittent_tick():
+        counts['tick'] += 1
+        if counts['tick'] == 1:
+            raise ValueError('sensitive provider error')
+        started.set()
+        if not release.wait(5):
+            raise TimeoutError('test did not release next tick')
+        return deepcopy(recovered)
+
+    async def broadcast(clients, payload):
+        sent.append(payload)
+
+    monkeypatch.setattr(app.state.engine, 'tick_payload', intermittent_tick)
+    monkeypatch.setattr('seiltanzer.app.broadcast_live_tick', broadcast)
+
+    async def scenario():
+        async with app.router.lifespan_context(app):
+            try:
+                assert await asyncio.to_thread(started.wait, 3)
+                assert await asyncio.to_thread(polled.wait, 1)
+                snapshot = app.state.live_tick_snapshot
+                assert snapshot['build_n'] == 1
+                assert snapshot['payload'] == initial
+                assert not sent
+            finally:
+                release.set()
+            async with asyncio.timeout(3):
+                while not sent:
+                    await asyncio.sleep(.01)
+            assert sent == [recovered]
+            assert snapshot['payload'] == recovered
+            assert snapshot['build_n'] == 2
+
+    asyncio.run(scenario())
+    assert 'ValueError' in caplog.text
+    assert 'sensitive provider error' not in caplog.text

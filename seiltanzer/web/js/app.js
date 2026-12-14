@@ -192,16 +192,35 @@ function connectWS() {
   const url = `${proto}//${location.host}/ws`;
   console.log('[seiltanzer] WS connecting →', url);
   const ws = new WebSocket(url);
-  ws.onopen = () => {
-    S.wsOk = true; $('#offline-banner').hidden = true; setWsDot(true);
-    console.log('[seiltanzer] WS connected ✓ — живые тики пошли');
-  };
+  const banner = $('#offline-banner');
+  let watchdog, lastTickTs;
+  function unavailable(message) {
+    S.wsOk = false;
+    banner.textContent = message;
+    banner.hidden = false;
+    setWsDot(false);
+  }
+  function waitForTick() {
+    clearTimeout(watchdog);
+    watchdog = setTimeout(() => {
+      unavailable('Нет обновлений уже 30 секунд. Показаны последние полученные данные.');
+    }, 30000);
+  }
+  ws.onopen = waitForTick;
   ws.onmessage = (ev) => {
-    S.tick = JSON.parse(ev.data);
+    const next = JSON.parse(ev.data);
+    if (!Number.isFinite(next?.ts) || next.ts < S.tick?.ts || next.ts === lastTickTs) return;
+    lastTickTs = next.ts;
+    waitForTick();
+    S.wsOk = true;
+    banner.hidden = true;
+    setWsDot(true);
+    S.tick = next;
     onTick();
   };
   ws.onclose = (e) => {
-    S.wsOk = false; $('#offline-banner').hidden = false; setWsDot(false);
+    clearTimeout(watchdog);
+    unavailable('Нет связи с сервером. Данные не обновляются.');
     console.warn('[seiltanzer] WS closed', e.code, e.reason || '', '— переподключение через 2с');
     setTimeout(connectWS, 2000);
   };
