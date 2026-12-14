@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 
 import numpy as np
 
 from .mathematical_edge import fingerprint,number
 
 CONTRACT='official-released-event-timing-market-response-v1'
+RETAINED_CONTRACT='official-released-event-timing-market-response-v2'
 KINDS=('CPI','NFP','ISM_MANUFACTURING','ISM_SERVICES','FOMC')
 NAMES=('event.official_release_age_hours',)+tuple('event.official_release_is_'+kind for kind in KINDS)
 MAX_AGE=14400.
@@ -70,12 +72,19 @@ def current_event_observation(macro, *, code, cutoff):
     return dict(features=values,feature_provenance={name:dict(proof) for name in values})
 
 
-def archive_event_dataset(code,bars,captured,horizon,archive):
+def archive_event_dataset(code,bars,captured,horizon,archive,*,extra=()):
     from .edge_family_market import market_dataset
     base=market_dataset(code,'session',bars,captured,horizon)
     indices=[];values=[];groups=[]
+    stamps=[stamp for stamp,_ in extra]
     for i,t0 in enumerate(base['times']):
         state=archive_event_state(archive,float(t0))
+        pos=bisect_right(stamps,t0)-1
+        if pos>=0 and t0<=min(archive.source_window_end, captured) and t0-stamps[pos]<=MAX_AGE:
+            stamp,kind=extra[pos]
+            if state is None or stamp>state['source']['published_at']:
+                state=dict(features=_features(kind,stamp,t0),
+                    source={'dependency_group':f'release:timing:{kind}:{int(stamp)}'})
         if state is None:
             continue
         indices.append(i);values.append([state['features'][name] for name in NAMES])
@@ -85,7 +94,7 @@ def archive_event_dataset(code,bars,captured,horizon,archive):
         times=base['times'][indices],ends=base['ends'][indices],groups=groups,feature_names=list(NAMES))
 
 
-def fit_archive_events(code,bars,captured,horizons,archive,source,*,target_source=None):
+def fit_archive_events(code,bars,captured,horizons,archive,source,*,target_source=None,event_receipts=None):
     from .edge_family_market import _fit_family
     event_proof=None;event_error=None
     if isinstance(target_source,dict) and 'event_window_archive' in target_source:
@@ -96,12 +105,23 @@ def fit_archive_events(code,bars,captured,horizons,archive,source,*,target_sourc
             event_proof=target_source['event_window_archive']
         except (ValueError,TypeError,KeyError) as exc:
             event_error=str(exc)[:180]
-    datasets={h:archive_event_dataset(code,bars,captured,h,archive) for h in horizons}
+    from .reference_market_series import PROVIDER
+    from .edge_family_event_receipts import supplemental_times,valid_proof
+    extra=()
+    if (source.get('provider')==PROVIDER and archive.captured_ts==captured
+            and valid_proof(event_receipts,captured)):
+        extra=supplemental_times(archive,event_receipts)
+    datasets={h:archive_event_dataset(code,bars,captured,h,archive,extra=extra) for h in horizons}
     result=_fit_family(code,'event',bars,captured,horizons,None,None,source,
         datasets_override=datasets,feature_variation_required=True)
     result.update(official_event_archive=archive.summary(),event_timing_contract=CONTRACT,
         features_are_captured_receipts=False,consensus_available=False,surprise_computed=False,
         historical_feature_availability='VERIFIED_OFFICIAL_RELEASE_TIMES_ACTUAL_RETRIEVAL_RETAINED')
+    if extra:
+        groups=datasets[min(horizons)]['groups']
+        result['supplemental_event_n']=sum(group[0].startswith('release:timing:') for group in groups)
+        result.update(event_timing_receipts=event_receipts,
+            event_timing_contract=RETAINED_CONTRACT)
     if event_proof is not None:
         result.update(event_window_target_archive=event_proof,event_target_bars_sha256=source['bars_sha256'])
     if event_error is not None:result['event_history_error']=event_error
@@ -112,7 +132,15 @@ def fit_archive_events(code,bars,captured,horizons,archive,source,*,target_sourc
 
 def archive_provenance_valid(model,trained,cutoff=None):
     from .edge_family_macro_archive import archive_model_provenance_valid
-    if (model.get('event_timing_contract')!=CONTRACT or model.get('consensus_available') is not False
+    contract=CONTRACT
+    if 'event_timing_receipts' in model:
+        from .reference_market_series import PROVIDER
+        from .edge_family_event_receipts import valid_proof
+        if (model.get('source',{}).get('provider')!=PROVIDER or 'event_window_target_archive' in model
+                or not valid_proof(model['event_timing_receipts'],trained)):
+            return False
+        contract=RETAINED_CONTRACT
+    if (model.get('event_timing_contract')!=contract or model.get('consensus_available') is not False
             or model.get('surprise_computed') is not False
             or any(head.get('feature_names',list(NAMES))!=list(NAMES) for head in model['heads'].values())):
         return False

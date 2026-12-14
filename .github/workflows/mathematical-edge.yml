@@ -14,6 +14,7 @@ on:
       - 'seiltanzer/binance_event_windows.py'
       - 'seiltanzer/ai_frozen_expert_inputs.py'
       - 'seiltanzer/edge_family_event_archive.py'
+      - 'seiltanzer/edge_family_event_receipts.py'
       - 'seiltanzer/edge_family_trade_flow.py'
       - 'seiltanzer/edge_family_futures_flow.py'
       - 'seiltanzer/edge_family_option_interest.py'

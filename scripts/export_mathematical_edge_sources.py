@@ -137,6 +137,29 @@ for code in codes:
  bars=sorted(bars,key=lambda x:x['bar_end_ts'])
  digest=hashlib.sha256(json.dumps(bars,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
  sources.append(dict(instrument=code,bars=bars,source_id='math-export-'+code+'-'+digest[:24],source_sha256=digest,cached_source_id=row['source_id'] if row else None,cached_sha256=row['source_sha256'] if row else None,recent_completed_5m_n=sum(len(v) for v in retained.values()),retained_provider_completed_counts={p:len(v) for p,v in retained.items()},source_kind=selected_kind,provider=selected_provider,ticker=selected_ticker,interval='5m',source_semantics=semantics,mixed_provider_splicing=False,historical_snapshot_history=snapshot_history,recent_kind_counts=kinds,recent_provider_counts=providers,excluded_derived_minute_n=excluded_derived,excluded_partial_minute_n=excluded_partial,cached_ticker=row['ticker'] if row else None,cached_provider=row['provider'] if row else None,cached_interval=row['interval'] if row else None,cached_semantics=json.loads(row['source_semantics_json']) if row else None,not_broker_execution_bars=True,receipt_observed_ts=now))
+# Only append-only receipt metadata leaves the database. No numerical PMI
+# values, raw payloads or synthetic evidence enter the timing supplement.
+ism_receipts=[]
+try:
+ rows=c.execute("""SELECT release_id,family,period,source_url,published_at,fetched_at,
+                   source_sha256,contract_version,payload_json FROM macro_ism_historical_releases
+                   WHERE family IN ('ISM_MANUFACTURING','ISM_SERVICES')
+                   AND published_at BETWEEN ? AND ? AND length(payload_json)<=16384
+                   ORDER BY published_at DESC LIMIT 65""",(now-120*86400,now)).fetchall()
+ if len(rows)<=64:
+  for raw_row in rows:
+   row=dict(raw_row)
+   try:
+    payload=json.loads(row.pop('payload_json'))
+    if (not isinstance(payload,dict) or simulated(payload)
+        or payload.get('release_time_rule')!='10:00_America/New_York'
+        or any(row[k]!=payload.get(k) for k in ('family','period','source_url','published_at'))):continue
+    for k in ('source_kind','publication_date','release_calendar_source_url','release_calendar_source_sha256'):
+     if k in payload:row[k]=payload[k]
+    if all(isinstance(v,str) and len(v)<=512 if k not in ('published_at','fetched_at')
+           else type(v) in (float,int) and math.isfinite(v) for k,v in row.items()):ism_receipts.append(row)
+   except (ValueError,TypeError,RecursionError):continue
+except sqlite3.Error:pass
 c.close()
 previous_model=None;previous_model_reason=None
 try:
@@ -152,7 +175,7 @@ try:
 except FileNotFoundError:previous_model_reason='PREVIOUS_MODEL_PUBLICATION_NOT_FOUND'
 except (ValueError,TypeError,OSError,RecursionError):previous_model_reason='PREVIOUS_MODEL_PUBLICATION_INVALID'
 raw=json.dumps(dict(sources=sources,diagnostic_sources=diagnostic_sources,errors=errors,exported_ts=now,read_only=True,
- previous_family_model_report=previous_model,previous_family_model_reason=previous_model_reason),allow_nan=False).encode()
+ historical_ism_receipts=ism_receipts,previous_family_model_report=previous_model,previous_family_model_reason=previous_model_reason),allow_nan=False).encode()
 if len(raw)>64000000:raise ValueError('export exceeds bound')
 print(base64.b64encode(gzip.compress(raw)).decode())
 '''.replace('__CONFIGURED_INSTRUMENT_CODES__', repr(tuple(ALL_INSTRUMENTS))).replace(

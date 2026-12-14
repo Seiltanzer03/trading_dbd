@@ -28,6 +28,7 @@ import hashlib
 import json
 import math
 import re
+import sqlite3
 import threading
 import time
 from dataclasses import dataclass
@@ -524,6 +525,18 @@ class ISMHistoricalReleaseStore:
         }
 
     def latest_admissible(self, family: str, captured_ts: float) -> dict[str, Any]:
+        if family in FAMILIES and getattr(self.runtime, "_training_database_path", None):
+            from .g1_short_horizon_runtime import training_reader
+            cutoff = _finite(captured_ts)
+            if cutoff is None:
+                return {"status": "UNAVAILABLE", "family": family, "reason": "INVALID_T0"}
+            try:
+                with training_reader(self.runtime) as reader:
+                    row = _lookup_release(reader, family, cutoff)
+            except sqlite3.Error:
+                return {"status": "UNAVAILABLE", "family": family,
+                        "reason": "ISM_HISTORICAL_READ_UNAVAILABLE"}
+            return _release_result(row, family)
         return _latest_release(self.runtime, family, captured_ts)
 
     def status(self) -> dict[str, Any]:
@@ -576,13 +589,21 @@ def _latest_release(runtime: Any, family: str, captured_ts: float) -> dict[str, 
     if cutoff is None:
         return {"status": "UNAVAILABLE", "family": family, "reason": "INVALID_T0"}
     with runtime._lock:
-        row = runtime._conn.execute(
-            "SELECT release_id,period,source_url,published_at,fetched_at,pmi,change_pp,"
-            "previous_release_id,source_sha256,payload_json,contract_version "
-            "FROM macro_ism_historical_releases WHERE family=? AND published_at<=? "
-            "ORDER BY published_at DESC,created_ts DESC LIMIT 1",
-            (family, float(cutoff)),
-        ).fetchone()
+        row = _lookup_release(runtime._conn, family, cutoff)
+    return _release_result(row, family)
+
+
+def _lookup_release(connection: sqlite3.Connection, family: str, cutoff: float):
+    return connection.execute(
+        "SELECT release_id,period,source_url,published_at,fetched_at,pmi,change_pp,"
+        "previous_release_id,source_sha256,payload_json,contract_version "
+        "FROM macro_ism_historical_releases WHERE family=? AND published_at<=? "
+        "ORDER BY published_at DESC,created_ts DESC LIMIT 1",
+        (family, float(cutoff)),
+    ).fetchone()
+
+
+def _release_result(row, family: str) -> dict[str, Any]:
     if row is None:
         return {"status": "UNAVAILABLE", "family": family,
                 "reason": "NO_ISM_ROUNDUP_BEFORE_T0"}

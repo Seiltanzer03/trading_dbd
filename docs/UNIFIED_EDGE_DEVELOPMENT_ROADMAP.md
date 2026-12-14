@@ -1163,3 +1163,19 @@ LLM contribution, a completed production EDE chain or bounded SQLite growth.
 Actual published artifact38320486597/11779132085:25fitted/17historically supported groups; all25model hash/contracts validated. Runtime family matching keeps original input/forecast origin; shorter direction heads are limited current stances inside a longer economic comparison, never terminal-return models. Movement→time/target still matches horizon; forecast expiry is separate from source TTL and mixed-source pooling preserves absolute expiration.104cells documented in UNIFIED_EDGE_COVERAGE_2026-10-13.json/.md. Missing CPI/NFP/causal event/flow/position/carry history and unvalidated crypto transfer remain explicit; full eight-family acceptance is partly open.
 
 One final reviewer:2Important findings fixed with behavioral RED→GREEN,0Critical/deferred minors. Final owning173passed7.36s; earlier expanded198passed. Frontend archive/decision/unified audit smokes PASS. Python3.12/SQLite3.53 local full run had the unchanged sparse WAL file-signature failure; no storage safety check weakened. Required Python3.11/full-WebKit exact-tree CI is pending. Code treeeb61d3c4 uploaded as940d30eb via connector and matched local Git tree. One32-review frozen comparison on that code:0rejected/0paidcalls/0productionwrites; actual4paired distinct trades remain too small to establish optimal budgets or profit. No active trade at bounded production reads, so real current provider participation/production contributions remain unobserved.
+
+### 2026-12-14 — event and Treasury inputs
+
+Baseline PR #589 (`5d240dffdda8cbb3b9dc7f6d1582d35b29624fb9`).
+On NAS100 the installed event trainer had 22 nonoverlapping labels out of the
+required 180. The 12:40 UTC snapshot had three forecasts and no qualified
+preferences. Option inputs and current Treasury data remained unavailable.
+
+The reference-chart trainer can recover publication times from the pinned
+CPI and employment receipts and committed ISM history. It preserves receipt
+times, purges shared releases and leaves numeric vintages and the live adapter
+unchanged. A dated publication in the verified bundle takes precedence.
+The 180-label minimum and held-out admission still apply. The ISM endpoint
+reads committed WAL state. Treasury carry and macro forecasts expire with
+their original source. Local profile passed 504 tests. Use EVENT_TRAINING_COVERAGE
+on the runner and the installed snapshot for actual coverage after release.

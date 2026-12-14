@@ -568,3 +568,27 @@ def test_fresh_yahoo_receipt_after_training_cutoff_preserves_actual_clock(monkey
     assert len(result['bars'])==2
     assert result['receipt_observed_ts']==captured+.2
     assert result['captured_ts']==captured
+
+
+def test_read_only_export_keeps_only_immutable_ism_timing_metadata(tmp_path, capsys, monkeypatch):
+    import base64, gzip, sqlite3, threading, time
+    from types import SimpleNamespace
+    from scripts.export_mathematical_edge_sources import REMOTE_EXPORT
+    from test_macro_ism_historical_bootstrap import JUNE_SERVICES_HTML, JUNE_SERVICES_URL, _parse
+    from seiltanzer.macro_ism_historical_bootstrap import ISMHistoricalReleaseStore
+    from seiltanzer.edge_family_event_receipts import timing_receipts
+    parsed = _parse(JUNE_SERVICES_HTML, family='ISM_SERVICES', period='2025-06', url=JUNE_SERVICES_URL)
+    now = parsed['published_at'] + 3600.
+    monkeypatch.setattr(time,'time',lambda:now)
+    db,_ = snapshot_database(tmp_path)
+    with sqlite3.connect(db) as connection:
+        store = ISMHistoricalReleaseStore(SimpleNamespace(_conn=connection, _lock=threading.RLock()))
+        stored = store.ingest(parsed,html=JUNE_SERVICES_HTML,fetched_at=now-1,require_previous=False)
+    before = db.read_bytes()
+    exec(REMOTE_EXPORT.replace('/opt/seiltanzer/data/trades.db',str(db)),{})
+    report = json.loads(gzip.decompress(base64.b64decode(capsys.readouterr().out.strip())))
+    assert db.read_bytes() == before
+    rows = report['historical_ism_receipts']
+    assert len(rows) == 1 and rows[0]['release_id'] == stored['release_id']
+    assert not set(rows[0]).intersection({'pmi','change_pp','payload_json','html'})
+    assert timing_receipts([],rows,now)['ism'] == rows

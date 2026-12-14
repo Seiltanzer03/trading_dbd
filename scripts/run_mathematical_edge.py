@@ -100,7 +100,7 @@ def _instrument_matrix(rows, sources, captured_ts):
 
 def build_report(sources, errors, captured_ts, horizons=SEARCH_HORIZONS, *, family_history=None,
                  macro_archive=None,previous_family_reports=None,related_sources=None,family_target_sources=None,
-                 futures_flow_sources=None, treasury_archive=None):
+                 futures_flow_sources=None, treasury_archive=None, event_receipts=None):
     rows, audited_sources = {}, []
     errors = dict(errors)
     for source in sources:
@@ -133,7 +133,7 @@ def build_report(sources, errors, captured_ts, horizons=SEARCH_HORIZONS, *, fami
     family_models = train_market_families(sources, captured_ts, horizons=horizons,
         feature_history=family_history,macro_archive=macro_archive,related_sources=related_sources,
         family_target_sources=family_target_sources,futures_flow_sources=futures_flow_sources,
-        treasury_archive=treasury_archive)
+        treasury_archive=treasury_archive, event_receipts=event_receipts)
     from seiltanzer.edge_family_model_retention import retain_fitted_families
     family_models,model_continuity=retain_fitted_families(family_models,previous_family_reports or [],captured_ts)
     return {
@@ -200,6 +200,17 @@ def _load_official_macro_archive(args,captured):
     return macro_archive,macro_error
 
 
+def _event_receipts(ism, captured):
+    from seiltanzer.edge_family_event_receipts import BLS_KINDS, timing_receipts
+    from scripts.research_official_event_impulse import RETAINED_RECEIPTS, retained_publications
+    try:
+        bls = [row for row in retained_publications(RETAINED_RECEIPTS, 0, captured, captured)
+               if row['kind'] in BLS_KINDS]
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        bls = []
+    return timing_receipts(bls, ism, captured)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--sources')
@@ -230,6 +241,7 @@ def main():
     family_target_sources=[];reference_errors={}
     futures_flow_sources = {}
     futures_flow_errors = {}
+    ism_receipts = []
     treasury_records = []
     treasury_errors = {}
     if args.sources:
@@ -239,8 +251,10 @@ def main():
         family_target_sources=data.get('family_target_sources',[])
         futures_flow_sources=data.get('futures_flow_sources',{})
         treasury_records=data.get('treasury_macro_sources',[])
+        ism_receipts=data.get('historical_ism_receipts',[])
         if isinstance(data.get('previous_family_model_report'),dict):
             previous_family_reports.append(data['previous_family_model_report'])
+    event_receipts = _event_receipts(ism_receipts, captured)
     if args.refresh_sources or not args.sources:
         from seiltanzer.mathematical_edge_sources import collect_fresh_sources
         previous_related = diagnostic_sources
@@ -299,6 +313,7 @@ def main():
                                    'family_target_sources':family_target_sources,
                                    'futures_flow_sources':futures_flow_sources,
                                    'treasury_macro_sources': treasury_records if treasury_archive is not None else [],
+                                   'historical_ism_receipts':event_receipts['ism'],
                                    'collection_attempts': attempts}, ensure_ascii=False, allow_nan=False, separators=(',', ':')))
     from seiltanzer.edge_family_model_retention import read_fitted_cache,write_fitted_cache
     if args.model_cache_dir:
@@ -315,7 +330,7 @@ def main():
     report = build_report(sources, errors, captured, horizons, family_history=family_history,
                          macro_archive=macro_archive,previous_family_reports=previous_family_reports,
                          related_sources=diagnostic_sources,family_target_sources=family_target_sources,
-                         futures_flow_sources=futures_flow_sources, treasury_archive=treasury_archive)
+                         futures_flow_sources=futures_flow_sources, treasury_archive=treasury_archive, event_receipts=event_receipts)
     report['family_reference_source_errors']=reference_errors
     report['futures_flow_source_errors']=futures_flow_errors
     report['treasury_macro_source_errors'] = treasury_errors
@@ -338,6 +353,10 @@ def main():
         except (OSError,ValueError,TypeError):
             print('FAMILY_MODEL_CACHE_WRITE_UNAVAILABLE; fresh report preserved')
     print('FAMILY_MODEL_CONTINUITY',json.dumps(report['family_model_continuity'],sort_keys=True))
+    print('EVENT_TRAINING_COVERAGE', json.dumps({
+        code: {'n': row['event'].get('training_n'), 'status': row['event']['status'],
+               'supplemental_n': row['event'].get('supplemental_event_n', 0)}
+        for code, row in report['family_market_models'].items() if 'event' in row}, sort_keys=True))
     print('FAMILY_MARKET_MODELS', json.dumps(report['family_market_model_summary'], sort_keys=True))
     for code, row in report['instruments'].items():
         print(code, row['status'], row.get('horizon_minutes'),
