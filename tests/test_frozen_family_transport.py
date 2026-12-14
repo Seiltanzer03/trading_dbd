@@ -1,0 +1,123 @@
+"""Lossless optional fact transport under the existing 60 kB decision ceiling."""
+from copy import deepcopy
+import json
+
+import pytest
+
+from seiltanzer import ai_verdict
+from seiltanzer.ai_snapshot_budget_guard import install_ai_snapshot_budget_guard
+from seiltanzer.ai_verdict_budget_bridge import enforce_public_snapshot_budget
+from seiltanzer.edge_family_adapters import build_edge_family_evidence
+from seiltanzer.edge_regime import _events
+from seiltanzer.research_working_context import attach_research_working_context, research_working_component
+from test_research_working_context import inputs, T0
+
+
+def _snapshot():
+    engine, snap = inputs()
+    attach_research_working_context(engine, snap)
+    snap['frozen_expert_inputs'] = {'version':'ai-frozen-expert-inputs-v1','captured_ts':T0}
+    snap['edge_family_sources'] = {'event': [], 'positioning': [], 'audit': 's'*7100}
+    snap['macro_context_v1'] = {'audit': 'm'*7100, 'numeric_macro': {'releases': {'CPI': {
+        'status':'VALID','official_source_verified':True, 'release_id':'actual-cpi',
+        'published_at':T0-600, 'available_at':T0-590}}}}
+    snap['treasury_context_v1'] = {'available': False, 'details':'z'*6700}
+    snap['policy_manager'].update(
+        position_economics={'proof':'x'*19500}, risk_constraint={'floor':-.8},
+        execution_cost_model={'cost_r':.025}, management_decision={'policy':'HOLD'},
+        inputs={'horizon_minutes':60,'required':'y'*19500})
+    return snap
+
+
+def test_overflow_preserves_frozen_inputs_across_repeated_enforcement():
+    install_ai_snapshot_budget_guard()
+    snap = _snapshot()
+    before = deepcopy(snap)
+    events = _events(before,T0,'NAS100')
+    assert events and research_working_component(before)
+    assert ai_verdict._impl._snapshot_bytes(snap) > 60000
+    for _ in range(2):
+        enforce_public_snapshot_budget(snap)
+        snap = json.loads(json.dumps(snap))
+        assert snap['snapshot_budget']['final_bytes'] == ai_verdict._impl._snapshot_bytes(snap) < 60000
+        assert _events(snap,T0,'NAS100') == events
+        assert research_working_component(snap) == research_working_component(before)
+        for key in ('position_economics','risk_constraint','execution_cost_model','management_decision','inputs'):
+            assert snap['policy_manager'][key] == before['policy_manager'][key]
+        from seiltanzer.operational_edge_compaction import family_input_view
+        view = family_input_view(snap)
+        for key in ('edge_family_sources','macro_context_v1','treasury_context_v1','research_working_context'):
+            assert view[key] == before[key]
+        assert build_edge_family_evidence(snap) == build_edge_family_evidence(view)
+
+
+def test_snapshot_compression_preserves_real_ranking_and_stale_rejections():
+    from test_operational_edge_compaction import operational_snapshot, signatures
+    from test_edge_family_adapters import family_fixture, snapshot as family_snapshot
+    from seiltanzer.unified_edge_ensemble import build_unified_ensemble
+    from seiltanzer.operational_edge_compaction import pack_family_inputs, family_input_view
+    snap = operational_snapshot()
+    snap.update(family_snapshot("macro", *family_fixture("macro")))
+    snap['frozen_expert_inputs'] = {'version':'ai-frozen-expert-inputs-v1','captured_ts':snap['captured_ts']}
+    snap['edge_family_sources']['debug'] = 'm'*2200
+    before = deepcopy(snap)
+    pack_family_inputs(snap)
+    assert 'family_fact_encoding' in snap['edge_family_sources']
+    assert family_input_view(snap) == before
+    for delta in (0, 100*86400):
+        assert signatures(build_unified_ensemble(dict(snap,captured_ts=snap['captured_ts']+delta))) == signatures(
+            build_unified_ensemble(dict(before,captured_ts=before['captured_ts']+delta)))
+
+
+@pytest.mark.parametrize('bad', ['digest', 'swap', 'trailing', 'large', 'field', 'invalid'])
+def test_bad_frozen_transport_cannot_produce_a_forecast(bad):
+    import base64, hashlib, zlib
+    from seiltanzer.operational_edge_compaction import pack_family_inputs
+    snap = _snapshot()
+    pack_family_inputs(snap)
+    key = 'macro_context_v1'
+    packet = snap[key]
+    if bad == 'digest':
+        packet['sha256'] = '0'*64
+    elif bad == 'swap':
+        snap[key] = snap['edge_family_sources']
+    elif bad == 'trailing':
+        packet['payload'] = base64.b64encode(base64.b64decode(packet['payload']) + b'junk').decode()
+    elif bad == 'large':
+        raw = json.dumps({'padding':'a'*8000}).encode()
+        packet['payload'] = base64.b64encode(zlib.compress(raw)).decode()
+        packet['sha256'] = hashlib.sha256(key.encode()+b'\0'+raw).hexdigest()
+    elif bad == 'field':
+        packet['synthetic'] = True
+    else:
+        packet['payload'] = '**invalid**'
+    with pytest.raises(ValueError,match='FROZEN_FAMILY_FACT_INVALID'):
+        build_edge_family_evidence(snap)
+
+
+def test_required_oversize_still_fails_without_increasing_the_limit():
+    install_ai_snapshot_budget_guard()
+    snap = _snapshot()
+    snap['policy_manager']['risk_constraint']['required'] = 'r'*61000
+    with pytest.raises(RuntimeError,match='hard byte budget'):
+        enforce_public_snapshot_budget(snap)
+    assert ai_verdict._impl.SNAPSHOT_LIMIT_BYTES == 60000
+
+
+def test_valid_treasury_source_and_market_context_survive_as_one_capture():
+    from test_edge_family_treasury_factors import treasury, T0 as asof
+    from seiltanzer.operational_edge_compaction import pack_family_inputs
+    from seiltanzer.edge_family_market import pack_market_context
+    snap = _snapshot()
+    snap.update(captured_ts=asof, treasury_context_v1=treasury())
+    snap['frozen_expert_inputs']['captured_ts'] = asof
+    snap['edge_family_market_context'] = pack_market_context({'families':{},'reason':'quiet'*500})
+    before = build_edge_family_evidence(snap)['families']['value_carry']
+    market = deepcopy(snap['edge_family_market_context'])
+    assert before['features']['carry.us02y_yield_pct'] == 4.2
+    pack_family_inputs(snap)
+    assert 'family_fact_encoding' in snap['treasury_context_v1']
+    assert build_edge_family_evidence(snap)['families']['value_carry'] == before
+    assert snap['edge_family_market_context'] == market
+    snap['captured_ts'] += 86400
+    assert 'carry.us02y_yield_pct' not in build_edge_family_evidence(snap)['families']['value_carry']['features']
