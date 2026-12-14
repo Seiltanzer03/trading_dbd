@@ -465,3 +465,29 @@ def test_stalled_tick_cannot_bootstrap_http_ws_or_canonical_reader(tmp_path):
         assert closed == [1013]
     finally:
         engine.close()
+
+
+@pytest.mark.parametrize('changed', [None, 'instrument', 'trade'])
+def test_slow_bootstrap_picks_latest_whole_tick_only_for_unchanged_position(
+    tmp_path, monkeypatch, changed,
+):
+    app = create_app(Settings(demo=True, data_dir=str(tmp_path)))
+    engine = app.state.engine
+    first = app.state.live_tick_snapshot['payload']
+    newer = {**first, 'ts': first['ts'] + 0.1, 'feeds': {'price': {'value': 333}}}
+    if changed == 'instrument':
+        newer['instrument'] = 'another instrument'
+    elif changed == 'trade':
+        newer['trade'] = {'id': 'changed trade'}
+
+    def delayed_read():
+        app.state.live_tick_snapshot['payload'] = newer
+        return []
+
+    monkeypatch.setattr(engine.journal, 'list_trades', delayed_read)
+    route = next(r for r in app.routes if getattr(r, 'path', None) == '/api/state')
+    try:
+        response = asyncio.run(route.endpoint(fresh=True))
+        assert json.loads(response.body)['tick'] == (first if changed else newer)
+    finally:
+        engine.close()

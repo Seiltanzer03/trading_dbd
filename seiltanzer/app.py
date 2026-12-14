@@ -675,6 +675,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "setups": _setups_payload(),
             "instruments": instruments_payload,
         }
+        # Journal/ridge reads can outlast the tick they started with. Adopt
+        # only a complete newer generation for the same instrument and trade.
+        # The revision check at publication still rejects concurrent edits.
+        latest = live_tick_snapshot["payload"]
+        if (latest is not None and latest is not tick
+                and latest["ts"] > tick["ts"]
+                and latest.get("instrument") == tick.get("instrument")
+                and latest.get("trade") == tick.get("trade")):
+            payload["tick"] = latest
         return payload, JSONResponse(content=payload).body
 
     # One background owner now materializes the complete ``/api/state``
@@ -736,19 +745,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     async def refresh_live_state(
         tick: dict | None = None, *, expected_revision: int,
+        executor: ThreadPoolExecutor | None = None,
     ) -> dict | None:
         """Serialize one complete generation without blocking the event loop."""
         async with live_state_build_lock:
             if tick is None:
                 tick = materialized_live_tick()
             started = time.monotonic()
-            worker = asyncio.create_task(asyncio.to_thread(
-                build_live_state, tick,
-            ))
+            # A fresh canonical tick alone cannot refresh the cached HTTP
+            # bootstrap when the default pool is occupied by research.
+            worker = asyncio.get_running_loop().run_in_executor(
+                executor, copy_context().run, build_live_state, tick,
+            )
             try:
                 payload, encoded = await asyncio.shield(worker)
             except asyncio.CancelledError:
-                # ``to_thread`` cannot be cancelled once running. Keep the
+                # A thread cannot be cancelled once running. Keep the
                 # single-flight lock until its SQLite reader has really exited
                 # so shutdown and a second refresh cannot race the orphan.
                 while not worker.done():
@@ -833,6 +845,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # so an otherwise responsive terminal does not publish stale quotes.
         live_executor = ThreadPoolExecutor(
             max_workers=3, thread_name_prefix="live-market")
+        state_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="live-state")
         metric_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='decision-metrics')
         source_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='decision-sources')
         reference_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='family-reference')
@@ -983,6 +996,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             state_task = asyncio.create_task(refresh_live_state(
                                 payload,
                                 expected_revision=live_state_revision(),
+                                executor=state_executor,
                             ))
                 if tick_task is None:
                     tick_task = asyncio.create_task(calculate_tick())
@@ -1007,6 +1021,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             continue
                     draining.result()
             finally:
+                state_executor.shutdown(wait=True)
                 live_executor.shutdown(wait=True)
                 metric_executor.shutdown(wait=True)
                 source_executor.shutdown(wait=True)
