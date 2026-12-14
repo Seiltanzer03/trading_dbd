@@ -121,3 +121,30 @@ def test_valid_treasury_source_and_market_context_survive_as_one_capture():
     assert snap['edge_family_market_context'] == market
     snap['captured_ts'] += 86400
     assert 'carry.us02y_yield_pct' not in build_edge_family_evidence(snap)['families']['value_carry']['features']
+
+
+def test_idle_event_model_keeps_inventory_without_copying_unusable_coefficients(tmp_path, monkeypatch):
+    from test_edge_family_market import runtime, T0 as asof
+    from seiltanzer import edge_family_market as market, mathematical_edge
+    from seiltanzer.edge_family_event_archive import NAMES
+    engine, snap, report, _ = runtime(tmp_path,monkeypatch)
+    # Isolate input selection after the independent model admission checks.
+    event = {'status':'TRAINED','family_id':'event','official_event_archive':{},
+             'model_sha256':'a'*64, 'source':{'provider':'Yahoo Finance via yfinance','ticker':'^NDX'},
+             'heads':{'direction':{'feature_names':list(NAMES),'head':{}}}}
+    report['family_market_models'] = {'NAS100':{'event':event}}
+    monkeypatch.setattr(mathematical_edge,'load_artifact',lambda *args:report)
+    monkeypatch.setattr(market,'_model_reason',lambda *args:None)
+    for age in (14401, 600):
+        snap['macro_context_v1'] = {'numeric_macro':{'candidate_vector':{'macro.cpi_core_yoy_pct':2.},
+            'releases':{'CPI':{'status':'VALID','release_id':'actual-cpi','official_source_verified':True,
+            'published_at':asof-age,'available_at':asof-age+1,'fetched_at':asof-age+1}}}}
+        market.attach_market_family_context(engine, snap)
+        context = market.unpack_market_context(snap['edge_family_market_context'])
+        assert context['model_inventory']['event']['trained_model_valid'] is True
+        if age > 14400:
+            assert 'event' not in context['families']
+            assert context['rejected_models']['event'] == 'NO_CURRENT_OFFICIAL_RELEASE_IN_EVENT_WINDOW'
+        else:
+            assert context['families']['event']['model'] == event
+            assert set(context['families']['event']['features']) == set(NAMES)
