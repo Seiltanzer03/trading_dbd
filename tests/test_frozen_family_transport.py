@@ -148,3 +148,28 @@ def test_idle_event_model_keeps_inventory_without_copying_unusable_coefficients(
         else:
             assert context['families']['event']['model'] == event
             assert set(context['families']['event']['features']) == set(NAMES)
+
+
+@pytest.mark.parametrize('root', ['macro_context_v1', 'macro_t0_context', 'treasury_context_v1',
+                                  'edge_family_sources', 'research_working_context'])
+def test_decision_record_checks_source_clocks_inside_packed_facts(root):
+    from seiltanzer.decision_research import canonical_snapshot
+    from seiltanzer.operational_edge_compaction import pack_family_inputs
+    for offset in (100, -1):
+        snap = {'trade_id': 3, 'captured_ts': T0, 'frozen_expert_inputs': _snapshot()['frozen_expert_inputs'],
+                root: {'rows': [{'fetched_at': T0+offset}], 'audit': 'x'*1500}}
+        if offset > 0:
+            with pytest.raises(ValueError, match=root+r'\.rows\.0\.fetched_at'):
+                canonical_snapshot(snap)
+        pack_family_inputs(snap)
+        assert 'family_fact_encoding' in snap[root]
+        before = deepcopy(snap)
+        if offset > 0:
+            with pytest.raises(ValueError, match=root+r'\.rows\.0\.fetched_at'):
+                canonical_snapshot(snap)
+        else:
+            assert json.loads(canonical_snapshot(snap)["snapshot_json"]) == before
+        assert snap == before
+        snap[root]['sha256'] = '0'*64
+        with pytest.raises(ValueError, match='FROZEN_FAMILY_FACT_INVALID'):
+            canonical_snapshot(snap)
