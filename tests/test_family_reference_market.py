@@ -340,3 +340,26 @@ def test_wide_market_context_encoding_has_separate_input_and_wire_limits(bound):
     assert (len(json.dumps(wire, separators=(',', ':')).encode()) > MARKET_CONTEXT_MAX_BYTES) is (bound == 'wire')
     assert market().pack_market_context(data) is data
     assert market().unpack_market_context(wire) is None
+
+
+def test_receipt_distinguishes_short_event_history_from_missing_live_inputs(tmp_path, monkeypatch):
+    import json
+    engine, snapshot = reference_runtime(tmp_path, monkeypatch)
+    path = tmp_path / 'research' / 'mathematical_edge_latest.json'
+    report = json.loads(path.read_text())
+    rows = report['family_market_models']['NAS100']
+    reason = 'INSUFFICIENT_NONOVERLAPPING_FAMILY_OBSERVATIONS'
+    rows['event'] = dict(status='INSUFFICIENT_HISTORY', reason=reason, training_n=38, forecast=None)
+    rows['macro'] = {**rows['event'], 'training_n': True}
+    path.write_text(json.dumps(report))
+    market().attach_market_family_context(engine, snapshot)
+    ctx = snapshot['edge_family_market_context']
+    snapshot['edge_family_market_context'] = market().pack_market_context(ctx)
+    receipt = market().family_runtime_status(snapshot)
+    event = receipt['families']['event']
+    assert event['reason'] == reason
+    assert event['training_n'] == 38 and event['minimum_training_n'] == 180
+    assert not event['forecast_available_at_capture'] and not event['trained_model_valid']
+    assert 'training_n' not in receipt['families']['macro']
+    assert receipt['available_forecasts_at_capture'] == 1
+    assert receipt['families']['session']['forecast_available_at_capture']

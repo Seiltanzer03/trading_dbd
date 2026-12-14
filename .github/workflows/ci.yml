@@ -74,6 +74,7 @@ jobs:
           node --check seiltanzer/web/js/universe_scenes.js
           node --check seiltanzer/web/js/universe_precision.js
           node --check seiltanzer/web/js/llm_edge_researcher_ui.js
+          node tests/web/live_tick_stall_smoke.mjs
           node tests/web/touch_clock_smoke.mjs
           node tests/web/ai_verdict_error_smoke.mjs
           node tests/web/ai_weekend_archive_smoke.mjs

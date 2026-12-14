@@ -28,6 +28,8 @@ ZONES = {'NAS100': 'America/New_York', 'SP500': 'America/New_York',
          'UK100': 'Europe/London', 'JPY100': 'Asia/Tokyo'}
 PRODUCTS = {'BTCUSD': 'BTC-USD', 'ETHUSD': 'ETH-USD', 'SOLUSD': 'SOL-USD'}
 MAX_HISTORY = 20000
+MIN_FAMILY_OBSERVATIONS = 180
+SHORT_HISTORY = 'INSUFFICIENT_NONOVERLAPPING_FAMILY_OBSERVATIONS'
 FROZEN_MODEL_MAX_BYTES = 24_000
 
 
@@ -191,8 +193,8 @@ def _fit_family(code, family, bars, captured, horizons, related, history, source
     datasets = ({h: market_dataset(code, family, bars, captured, h, related=related, history=history)
                 for h in horizons} if datasets_override is None else datasets_override)
     anchor = datasets[min(horizons)]
-    if len(anchor['times']) < 180:
-        return {'status': 'INSUFFICIENT_HISTORY', 'reason': 'INSUFFICIENT_NONOVERLAPPING_FAMILY_OBSERVATIONS',
+    if len(anchor['times']) < MIN_FAMILY_OBSERVATIONS:
+        return {'status': 'INSUFFICIENT_HISTORY', 'reason': SHORT_HISTORY,
                 'forecast': None, 'training_n': len(anchor['times'])}
     # One calendar grid for all heads/horizons, frozen before any scoring.
     times = anchor['times']
@@ -714,6 +716,16 @@ def attach_market_family_context(engine, snapshot):
         'target_symbol':(models[family]['source'] if isinstance(models[family].get('source'),dict) else {}).get('ticker'),
         'model_sha256':models[family].get('model_sha256'),'reason':reason}
         for family,reason in model_reasons.items()}
+    # Preserve the measured shortfall even if the live bar is also missing.
+    # This inventory entry is diagnostic only and never creates a forecast.
+    for family in FAMILIES:
+        model = models.get(family)
+        if (isinstance(model, dict) and model.get('status') == 'INSUFFICIENT_HISTORY'
+                and model.get('reason') == SHORT_HISTORY
+                and type(model.get('training_n')) is int
+                and 0 <= model['training_n'] < MIN_FAMILY_OBSERVATIONS):
+            context['model_inventory'][family] = dict(
+                trained_model_valid=False, reason=SHORT_HISTORY, training_n=model['training_n'])
     if legacy_reason is not None and reference_reason is not None:
         context['rejected_models']={family:(reference_reason if models[family]['source']['provider']==REFERENCE_PROVIDER
                                            else legacy_reason) for family,reason in model_reasons.items() if reason is None}
@@ -981,6 +993,11 @@ def family_runtime_status(snapshot):
             'target_provider':row.get('market_target_provider'),'target_symbol':row.get('market_target_symbol'),
             'forecast_origin_ts':row.get('forecast_origin_ts'),'model_sha256':row.get('market_model_sha256'),
             'reason':reason,'predictions':predictions}
+        info = inventory.get(family) or {}
+        if (not predictions and info.get('reason') == SHORT_HISTORY and info.get('trained_model_valid') is False
+                and type(info.get('training_n')) is int and 0 <= info['training_n'] < MIN_FAMILY_OBSERVATIONS):
+            rows[family].update(reason=SHORT_HISTORY, training_n=info['training_n'],
+                                minimum_training_n=MIN_FAMILY_OBSERVATIONS)
         reference=record.get('target_reference')
         reference_end = reference['observed_ts']+900 if isinstance(reference,dict) else None
         if family == 'intermarket' and predictions and reference_end is not None:

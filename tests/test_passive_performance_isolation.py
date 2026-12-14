@@ -431,3 +431,37 @@ def test_superseded_live_state_revision_cannot_publish_stale_generation(
     assert snapshot["build_n"] == before_build_n + 1
     assert snapshot["current"]["revision"] == old_revision + 1
     assert response.body is snapshot["current"]["encoded"]
+
+
+def test_stalled_tick_cannot_bootstrap_http_ws_or_canonical_reader(tmp_path):
+    app = create_app(Settings(demo=True, data_dir=str(tmp_path)))
+    engine = app.state.engine
+    tick = app.state.live_tick_snapshot['payload']
+    assert _direct_state_payload(app)['tick']['ts'] == tick['ts']
+    closed = []
+
+    class Socket:
+        headers = {}
+
+        async def accept(self):
+            pass
+
+        async def close(self, code):
+            closed.append(code)
+
+        async def send_json(self, payload):
+            pytest.fail('stalled generation sent to new client')
+
+    try:
+        # Simulate a stopped owner. The cached price still claims freshness.
+        tick['ts'] -= 5 * 3600
+        app.state.live_state_snapshot['current']['payload']['tick']['ts'] = tick['ts']
+        for read in (_direct_state_response, lambda app: engine.canonical_tick_payload()):
+            with pytest.raises(HTTPException) as error:
+                read(app)
+            assert error.value.status_code == 503
+        ws = next(r for r in app.routes if getattr(r, 'path', None) == '/ws')
+        asyncio.run(ws.endpoint(Socket()))
+        assert closed == [1013]
+    finally:
+        engine.close()
