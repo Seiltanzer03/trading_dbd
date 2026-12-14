@@ -1201,3 +1201,9 @@ Reproduced the exception with bounded individual roots. Add lossless frozen
 fact transport after normal compaction, preserve scored inputs and the 60 kB
 ceiling. Profile passed 497 tests including the overflow and corrupt transport
 cases. Check the actual live consumption receipt after the next deploy.
+
+PR #591 review reproduced post-capture clock acceptance inside compressed
+roots. Canonicalization now checks the decoded view and still hashes the
+original wire bytes. Both independent provider projections also use decoded
+facts before masking. Local validation passed 250 timestamp and decision
+tests and 116 provider and transport tests (overlapping suites).

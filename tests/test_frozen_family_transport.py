@@ -173,3 +173,18 @@ def test_decision_record_checks_source_clocks_inside_packed_facts(root):
         snap[root]['sha256'] = '0'*64
         with pytest.raises(ValueError, match='FROZEN_FAMILY_FACT_INVALID'):
             canonical_snapshot(snap)
+
+
+def test_provider_projection_has_identical_facts_and_masking_after_compression():
+    from seiltanzer.ai_runtime_report_v20 import _independent_provider_facts
+    from seiltanzer.llm_decision_shadow import _shadow_projection
+    from seiltanzer.operational_edge_compaction import pack_family_inputs
+    snap = _snapshot()
+    snap['macro_context_v1']['nested'] = {'selected_policy': 'HOLD'}
+    raw = deepcopy(snap)
+    pack_family_inputs(snap)
+    assert 'family_fact_encoding' in snap['macro_context_v1']
+    projected = _shadow_projection(snap)
+    assert projected == _shadow_projection(raw)
+    assert projected['macro_context_v1']['nested'] == {}
+    assert _independent_provider_facts(snap, snap) == _independent_provider_facts(raw, raw)
