@@ -1179,3 +1179,12 @@ The 180-label minimum and held-out admission still apply. The ISM endpoint
 reads committed WAL state. Treasury carry and macro forecasts expire with
 their original source. Local profile passed 504 tests. Use EVENT_TRAINING_COVERAGE
 on the runner and the installed snapshot for actual coverage after release.
+
+PR #590 first preview (`5196623e9c332da79b7a92fd5dd2a6d0ff167dcd`, run
+49289031660) measured 150/180 NAS100 labels including 128 recovered from
+receipts. Native quarter-hour charts reach further back for the same symbols.
+When the five-minute grid is short, evaluate a single native quarter-hour grid
+for event training only. Require matching closes, remove conflicts, forbid
+interpolation and select by coverage before scoring. The runtime keeps the
+original five-minute forecast reference and execution quotes. The local
+transport, family and grid tests passed 133 checks. Live promotion is separate.

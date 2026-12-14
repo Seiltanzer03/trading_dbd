@@ -72,9 +72,71 @@ def current_event_observation(macro, *, code, cutoff):
     return dict(features=values,feature_provenance={name:dict(proof) for name in values})
 
 
-def archive_event_dataset(code,bars,captured,horizon,archive,*,extra=()):
+QUARTER_CONTRACT='official-released-event-native-15m-target-v1'
+QUARTER_AVAILABILITY='COMPLETED_NATIVE_15M_CLOSE_TO_CLOSE_NOT_RECORDED_HISTORICAL_RECEIPT'
+
+
+def _quarter_reference(code, captured, bars, reference, quarter):
+    """Check same-symbol closes. Keep the two bar grids completely separate."""
+    from .reference_market_series import validate_reference_series
+    from .edge_family_market import MIN_FAMILY_OBSERVATIONS
+    if (validate_reference_series(quarter,code,captured,interval='15m',training=True) is not None
+            or not isinstance(reference,dict) or not bars
+            or quarter['bars'][0]['bar_end_ts'] >= bars[0]['bar_end_ts']):
+        return None
+    blocked=set((reference.get('training_history') or {}).get('excluded_conflict_ends',()))
+    closes={row['bar_end_ts']:row['close'] for row in bars}
+    usable=[]
+    matched=0
+    for row in quarter['bars']:
+        end=row['bar_end_ts']
+        if end in blocked:
+            continue
+        if end in closes:
+            if row['close'] != closes[end]:
+                continue
+            matched+=1
+        usable.append(row)
+    if matched < MIN_FAMILY_OBSERVATIONS:
+        return None
+    proof={key:quarter[key] for key in ('provider','ticker','interval','instrument','contract_version',
+        'source_sha256','request_started_ts','observed_ts','received_ts','resolved_symbol',
+        'not_broker_execution_bars','canonical_execution_quote_replaced')}
+    proof.update(matched_closes=matched, excluded_n=len(quarter['bars'])-len(usable), bar_count=len(usable),
+                 bars_sha256=fingerprint(usable), crosscheck_5m_sha256=reference['source_sha256'],
+                 mixed_intervals=False, gaps_filled=False)
+    return usable,proof
+
+
+def _quarter_proof_valid(model,trained,cutoff):
+    from .reference_market_series import SYMBOLS,PROVIDER,EVENT_CONTRACT,MAX_BARS
+    from .edge_family_market import MIN_FAMILY_OBSERVATIONS
+    proof=model.get('event_training_reference')
+    source=model.get('source')
+    if not isinstance(proof,dict) or not isinstance(source,dict):
+        return False
+    code=model.get('instrument')
+    stamps=[number(proof.get(key)) for key in ('observed_ts','request_started_ts','received_ts')]
+    count,matched,excluded=(proof.get(k) for k in ('bar_count','matched_closes','excluded_n'))
+    return (code in SYMBOLS and proof.get('instrument')==code and proof.get('provider')==PROVIDER
+        and proof.get('contract_version')==EVENT_CONTRACT and proof.get('interval')=='15m'
+        and proof.get('ticker')==proof.get('resolved_symbol')==SYMBOLS[code]
+        and proof.get('not_broker_execution_bars') is True and proof.get('canonical_execution_quote_replaced') is False
+        and proof.get('mixed_intervals') is False and proof.get('gaps_filled') is False
+        and proof.get('crosscheck_5m_sha256')==source.get('bars_sha256')
+        and all(isinstance(proof.get(k),str) and re.fullmatch('[a-f0-9]{64}',proof[k])
+                for k in ('source_sha256','bars_sha256','crosscheck_5m_sha256'))
+        and all(type(n) is int for n in (matched,count,excluded))
+        and MIN_FAMILY_OBSERVATIONS<=matched<=count and excluded>=0 and count+excluded<=MAX_BARS
+        and cutoff is not None and None not in stamps and 0<stamps[0]<=stamps[1]<=stamps[2]<=cutoff
+        and stamps[0]%900==0 and 0<model['training_cutoff']<=stamps[0]<=trained
+        and model['training_cutoff']%900==0
+        and model.get('historical_bar_availability')==QUARTER_AVAILABILITY)
+
+
+def archive_event_dataset(code,bars,captured,horizon,archive,*,extra=(),bar_minutes=5):
     from .edge_family_market import market_dataset
-    base=market_dataset(code,'session',bars,captured,horizon)
+    base=market_dataset(code,'session',bars,captured,horizon,bar_minutes=bar_minutes)
     indices=[];values=[];groups=[]
     stamps=[stamp for stamp,_ in extra]
     for i,t0 in enumerate(base['times']):
@@ -94,7 +156,7 @@ def archive_event_dataset(code,bars,captured,horizon,archive,*,extra=()):
         times=base['times'][indices],ends=base['ends'][indices],groups=groups,feature_names=list(NAMES))
 
 
-def fit_archive_events(code,bars,captured,horizons,archive,source,*,target_source=None,event_receipts=None):
+def fit_archive_events(code,bars,captured,horizons,archive,source,*,target_source=None,event_receipts=None,event_series=None):
     from .edge_family_market import _fit_family
     event_proof=None;event_error=None
     if isinstance(target_source,dict) and 'event_window_archive' in target_source:
@@ -112,6 +174,17 @@ def fit_archive_events(code,bars,captured,horizons,archive,source,*,target_sourc
             and valid_proof(event_receipts,captured)):
         extra=supplemental_times(archive,event_receipts)
     datasets={h:archive_event_dataset(code,bars,captured,h,archive,extra=extra) for h in horizons}
+    from .edge_family_market import MIN_FAMILY_OBSERVATIONS
+    quarter_proof=None
+    # Change grids only on a measured history shortfall, never on a score.
+    if extra and len(datasets[min(horizons)]['times'])<MIN_FAMILY_OBSERVATIONS:
+        candidate=_quarter_reference(code,captured,bars,target_source,event_series)
+        if candidate is not None:
+            native,proof=candidate
+            alternative={h:archive_event_dataset(code,native,captured,h,archive,extra=extra,bar_minutes=15)
+                         for h in horizons}
+            if len(alternative[min(horizons)]['times'])>=MIN_FAMILY_OBSERVATIONS:
+                datasets,bars,quarter_proof=alternative,native,proof
     result=_fit_family(code,'event',bars,captured,horizons,None,None,source,
         datasets_override=datasets,feature_variation_required=True)
     result.update(official_event_archive=archive.summary(),event_timing_contract=CONTRACT,
@@ -122,6 +195,9 @@ def fit_archive_events(code,bars,captured,horizons,archive,source,*,target_sourc
         result['supplemental_event_n']=sum(group[0].startswith('release:timing:') for group in groups)
         result.update(event_timing_receipts=event_receipts,
             event_timing_contract=RETAINED_CONTRACT)
+    if quarter_proof is not None:
+        result.update(event_training_reference=quarter_proof,event_timing_contract=QUARTER_CONTRACT,
+                      historical_bar_availability=QUARTER_AVAILABILITY)
     if event_proof is not None:
         result.update(event_window_target_archive=event_proof,event_target_bars_sha256=source['bars_sha256'])
     if event_error is not None:result['event_history_error']=event_error
@@ -140,6 +216,10 @@ def archive_provenance_valid(model,trained,cutoff=None):
                 or not valid_proof(model['event_timing_receipts'],trained)):
             return False
         contract=RETAINED_CONTRACT
+    if 'event_training_reference' in model or model.get('historical_bar_availability')==QUARTER_AVAILABILITY:
+        if contract!=RETAINED_CONTRACT or not _quarter_proof_valid(model,trained,cutoff):
+            return False
+        contract=QUARTER_CONTRACT
     if (model.get('event_timing_contract')!=contract or model.get('consensus_available') is not False
             or model.get('surprise_computed') is not False
             or any(head.get('feature_names',list(NAMES))!=list(NAMES) for head in model['heads'].values())):

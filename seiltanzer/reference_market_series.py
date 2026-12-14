@@ -13,6 +13,8 @@ from .real_input_integrity import simulated_evidence
 PROVIDER = 'TradingView chart'
 CONTRACT = 'configured-family-reference-5m-v1'
 MINUTE_CONTRACT = 'configured-decision-reference-1m-v1'
+EVENT_CONTRACT = 'configured-event-training-reference-15m-v1'
+INTERVALS = {'5m': (300, CONTRACT), '1m': (60, MINUTE_CONTRACT), '15m': (900, EVENT_CONTRACT)}
 SYMBOLS = {code: item.tradingview_symbol for code,item in ALL_INSTRUMENTS.items()
            if code not in CRYPTO_INSTRUMENTS and item.tradingview_symbol}
 SYMBOLS.update(XAU='OANDA:XAUUSD',XAG='OANDA:XAGUSD',EURUSD='OANDA:EURUSD',USDCAD='OANDA:USDCAD')
@@ -36,9 +38,10 @@ def _bar(row,seconds=300):
 
 def validate_reference_series(source,code,cutoff,*,runtime=False,interval='5m',training=False):
     try:
-        if interval not in ('5m','1m'):return 'REFERENCE_IDENTITY_INVALID'
-        seconds=300 if interval=='5m' else 60
-        contract=CONTRACT if interval=='5m' else MINUTE_CONTRACT
+        if interval not in INTERVALS:return 'REFERENCE_IDENTITY_INVALID'
+        if interval == '15m' and (not training or runtime):
+            return 'REFERENCE_TRAINING_HISTORY_ONLY'
+        seconds, contract = INTERVALS[interval]
         if (code not in SYMBOLS or number(cutoff) is None or not isinstance(source,dict)
                 or simulated_evidence({k:v for k,v in source.items() if k!='bars'})
                 or source.get('contract_version')!=contract or source.get('instrument')!=code
@@ -86,12 +89,11 @@ def validate_reference_series(source,code,cutoff,*,runtime=False,interval='5m',t
 def fetch_reference_series(code,*,limit=MAX_BARS,timeout=8.,captured_ts=None,
                            connect_factory=None,clock=time.time,interval='5m'):
     if (code not in SYMBOLS or type(limit) is not int or not 1<=limit<=MAX_BARS
-            or number(timeout) is None or not 0<timeout<=20 or interval not in ('5m','1m')):
+            or number(timeout) is None or not 0<timeout<=20 or interval not in INTERVALS):
         raise ValueError('REFERENCE_REQUEST_INVALID')
     if captured_ts is not None and (number(captured_ts) is None or captured_ts<=0):
         raise ValueError('REFERENCE_CUTOFF_INVALID')
-    seconds=300 if interval=='5m' else 60
-    contract=CONTRACT if interval=='5m' else MINUTE_CONTRACT
+    seconds, contract = INTERVALS[interval]
     from .data.feeds import _tv_frame,_tv_payloads
     if connect_factory is None:
         from websockets.sync.client import connect
@@ -188,7 +190,9 @@ def validate_runtime_proof(proof,code,cutoff):
     except (ValueError,TypeError,KeyError,OverflowError):return 'REFERENCE_PROOF_INVALID'
 
 
-def collect_reference_sources(captured,*,budget_seconds=45.,codes=None,fetch=None,monotonic=time.monotonic):
+def collect_reference_sources(captured,*,budget_seconds=45.,codes=None,fetch=None,monotonic=time.monotonic,interval='5m'):
+    if interval not in ('5m','15m'):
+        raise ValueError('REFERENCE_COLLECTION_INTERVAL_INVALID')
     if number(budget_seconds) is None or not 0<budget_seconds<=60:
         raise ValueError('REFERENCE_TOTAL_BUDGET_INVALID')
     codes=tuple(SYMBOLS if codes is None else codes)
@@ -201,8 +205,9 @@ def collect_reference_sources(captured,*,budget_seconds=45.,codes=None,fetch=Non
         if remaining<=0:
             errors[code]='REFERENCE_TOTAL_BUDGET_EXHAUSTED';continue
         try:
-            source=fetch(code,limit=MAX_BARS,timeout=min(8.,remaining),captured_ts=captured)
-            reason=validate_reference_series(source,code,captured)
+            options = {'interval':interval} if interval == '15m' else {}
+            source=fetch(code,limit=MAX_BARS,timeout=min(8.,remaining),captured_ts=captured,**options)
+            reason=validate_reference_series(source,code,captured,interval=interval,training=interval=='15m')
             if reason:raise ValueError(reason)
             sources.append(source)
         except Exception as exc:

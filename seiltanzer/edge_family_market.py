@@ -138,17 +138,20 @@ def _history_rows(code, family, history, captured):
     return {cutoff: row for cutoff, row in result.items() if cutoff not in ambiguous}
 
 
-def market_dataset(code, family, bars, captured, horizon, *, related=None, history=None):
+def market_dataset(code, family, bars, captured, horizon, *, related=None, history=None, bar_minutes=5):
+    if bar_minutes != 5 and not (family == 'session' and bar_minutes == 15 and horizon % 15 == 0):
+        raise ValueError('FAMILY_TARGET_INTERVAL_INVALID')
+    seconds = bar_minutes * 60
     bars = sorted([b for b in bars if b['bar_end_ts'] <= captured], key=lambda b: b['bar_end_ts'])
     xs, ys, times, ends, groups, names = [], [], [], [], [], None
-    steps, last_end = horizon // 5, -1
+    steps, last_end = horizon // bar_minutes, -1
     observations = _history_rows(code, family, history, captured) if history is not None else {}
     observation_times = sorted(observations)
     for i in range(len(bars) - steps):
         start, end = bars[i]['bar_end_ts'], bars[i + steps]['bar_end_ts']
         if start < last_end or end - start != horizon * 60:
             continue
-        if any(bars[j+1]['bar_end_ts'] - bars[j]['bar_end_ts'] != 300 for j in range(i, i+steps)):
+        if any(bars[j+1]['bar_end_ts'] - bars[j]['bar_end_ts'] != seconds for j in range(i, i+steps)):
             continue
         if family == 'session':
             features, group = session_features(code, start), (str(start),)
@@ -278,7 +281,7 @@ def _fit_family(code, family, bars, captured, horizons, related, history, source
 
 def train_market_families(sources, captured, *, horizons=SEARCH_HORIZONS, feature_history=None,
                          macro_archive=None, related_sources=None, family_target_sources=None,
-                          futures_flow_sources=None, treasury_archive=None, event_receipts=None):
+                          futures_flow_sources=None, treasury_archive=None, event_receipts=None, event_series=None):
     if number(captured) is None or captured <= 0 or not horizons or any(h not in SEARCH_HORIZONS for h in horizons):
         raise ValueError('INVALID_CAPTURE_OR_HORIZON')
     if not isinstance(sources, list) or len(sources) > 32:
@@ -379,7 +382,8 @@ def train_market_families(sources, captured, *, horizons=SEARCH_HORIZONS, featur
                         else:
                             from .edge_family_event_archive import fit_archive_events
                             rows[family]=fit_archive_events(code,bars,captured,horizons,macro_archive,provenance,
-                                target_source=source,event_receipts=event_receipts)
+                                target_source=source,event_receipts=event_receipts,
+                                event_series=event_series.get(code) if isinstance(event_series,dict) else None)
                         continue
                 if family not in {'session', 'intermarket'} and observations is None:
                     rows[family] = {'status': 'HISTORICAL_FEATURES_UNAVAILABLE',
