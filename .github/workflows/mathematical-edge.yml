@@ -172,11 +172,11 @@ jobs:
           python scripts/publish_active_edge_report.py --password "$SSH_PASSWORD"
           --expected-sha "$EXPECTED_SHA" --input mathematical_edge_latest.json
           --remote-name mathematical_edge_latest.json --run-id "${{ github.run_id }}"
-      - name: Verify actual model consumption on exact production release
+      - name: Verify installed model matrix on exact production release
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           SSH_PASSWORD: ${{ secrets.SSH_PASSWORD }}
-        run: python -m scripts.production_model_consumption --password "$SSH_PASSWORD" --expected-sha "$EXPECTED_SHA" --family-runtime
+        run: python -m scripts.production_model_consumption --password "$SSH_PASSWORD" --expected-sha "$EXPECTED_SHA"
       - name: Validate official event reactions on held-out releases
         if: always() && steps.math-fit.outcome == 'success'
         timeout-minutes: 2
@@ -193,3 +193,25 @@ jobs:
             refreshed_sources.json
             official_event_impulse_research.json
           retention-days: 30
+
+  # A market closure can leave only an indicative quote. Keep the published
+  # receipt and study, and allow retrying the strict live check on its own.
+  verify-live:
+    needs: working-model
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      EXPECTED_SHA: ${{ inputs.expected_sha || github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q paramiko
+      - name: Verify actual model consumption on exact production release
+        env:
+          SSH_PASSWORD: ${{ secrets.SSH_PASSWORD }}
+        run: python -m scripts.production_model_consumption --password "$SSH_PASSWORD" --expected-sha "$EXPECTED_SHA" --family-runtime
