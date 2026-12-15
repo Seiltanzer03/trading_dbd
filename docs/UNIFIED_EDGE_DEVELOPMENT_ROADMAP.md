@@ -1218,3 +1218,25 @@ preserve original clocks on retrieval failure. Use the first closed monthly
 file for long windows to leave request budget for event and driver history.
 Local profile passed 172 checks. Confirm the three actual final bar clocks,
 model counts and live consumption on the release.
+
+### 2026-12-15 — lagged open interest for crypto positioning
+
+Base 8039502 (PR #591). Its preview 49614703366 restored 17059 aligned
+five-minute bars and trade observations per Binance symbol through Dec 15
+00:00 UTC. Validated 90 family models, 45 with historical support. This
+preview does not establish production runtime readiness.
+
+For BTCUSD, ETHUSD and SOLUSD, compare observed Binance USD-M futures
+open-interest changes against subsequent configured spot returns. Use
+the 5m and 15m log changes ending 10m before the completed forecast bar.
+The archive does not establish historical first-receipt times. Preserve real
+retrieval times, checksums and immutable daily identities. No inference of
+broker positions, execution prices or dealer inventory. A current, correctly
+keyed receipt and the existing model gates remain mandatory at inference.
+Daily archive reads are confined to the worker and remaining source budget.
+
+Cross-checked 288/288 USD-M open-interest levels per symbol for Dec 13
+against openInterestHist. Offline replay of verified Dec 9–13 archives on
+the preview's spot data produced 479 non-overlapping labels per asset.
+Only BTC movement had held-out support on this slice. These observations
+are independent of the final release check. Local profile passed 1550 tests.

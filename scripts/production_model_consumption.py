@@ -129,22 +129,34 @@ def verify_family_runtime(status,report,*,expected_sha,captured_ts):
 
 def verify_futures_flow_provider(report):
     """Observe actual input availability from the serving host without a position."""
-    import httpx
     from seiltanzer.edge_family_futures_flow import CONTRACT, SYMBOLS, fetch_futures_flow_record, live_futures_flow
 
+    return _verify_provider(report, SYMBOLS, 'order_flow', 'public_trade_flow_archive', CONTRACT,
+                            fetch_futures_flow_record, live_futures_flow, 'TRAINED_FUTURES_FLOW_MODEL_UNAVAILABLE')
+
+
+def verify_open_interest_provider(report):
+    from seiltanzer.config import CRYPTO_INSTRUMENTS
+    from seiltanzer.crypto_open_interest import CONTRACT, fetch_record, live_input
+    return _verify_provider(report, CRYPTO_INSTRUMENTS, 'positioning', 'crypto_open_interest_archive',
+                            CONTRACT, fetch_record, live_input, 'TRAINED_OPEN_INTEREST_MODEL_UNAVAILABLE')
+
+
+def _verify_provider(report, instruments, family, archive_key, contract, fetch, validate, missing):
+    import httpx
     matrix = report.get('family_market_models') or {}
     observations = {}
-    for code in SYMBOLS:
-        model = (matrix.get(code) or {}).get('order_flow') or {}
-        proof = model.get('public_trade_flow_archive') or {}
-        if model.get('status') != 'TRAINED' or proof.get('contract_version') != CONTRACT:
-            observations[code] = 'TRAINED_FUTURES_FLOW_MODEL_UNAVAILABLE'
+    for code in instruments:
+        model = (matrix.get(code) or {}).get(family) or {}
+        proof = model.get(archive_key) or {}
+        if model.get('status') != 'TRAINED' or proof.get('contract_version') != contract:
+            observations[code] = missing
             continue
         try:
-            record = fetch_futures_flow_record(code)
+            record = fetch(code)
             cutoff = time.time()
             origin = int(cutoff // 300) * 300
-            observed = live_futures_flow(record, code=code, origin=origin, cutoff=cutoff)
+            observed = validate(record, code=code, origin=origin, cutoff=cutoff)
             observations[code] = 'CURRENT_INPUT_VERIFIED' if observed is not None else 'CURRENT_INPUT_NOT_ADMISSIBLE'
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
@@ -166,7 +178,11 @@ def verify_local(expected_sha,*,family_runtime=False):
     setup_coverage=verify_setup_coverage(report,expected_sha=expected_sha,captured_ts=time.time())
     print('ALL_SETUP_MODEL_COVERAGE='+json.dumps(setup_coverage),flush=True)
     if family_runtime:
-        print('FUTURES_FLOW_PROVIDER_STATUS='+json.dumps(verify_futures_flow_provider(report)),flush=True)
+        futures_status = verify_futures_flow_provider(report)
+        print('FUTURES_FLOW_PROVIDER_STATUS='+json.dumps(futures_status),flush=True)
+        if not any(s in {'PROVIDER_HTTP_403','PROVIDER_HTTP_418','PROVIDER_HTTP_429','PROVIDER_HTTP_451'}
+                   for s in futures_status.values()):
+            print('OPEN_INTEREST_PROVIDER_STATUS='+json.dumps(verify_open_interest_provider(report)),flush=True)
         deadline=time.monotonic()+300;last_reason='SNAPSHOT_WARMING';last_print=0.
         while time.monotonic()<deadline:
             try:

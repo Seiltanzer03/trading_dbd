@@ -304,6 +304,7 @@ class MarketData:
         self.decision_minute_reference_error: str | None = None
         self.binance_trade_flow: dict = {}
         self.futures_trade_flow: dict = {}
+        self.crypto_open_interest: dict = {}
         self._futures_flow_retry_at = 0.
         self._intraday_lock = threading.RLock()
         self.intraday_is_offset: bool = False
@@ -381,6 +382,7 @@ class MarketData:
             self.decision_minute_reference_error = None
             self.binance_trade_flow = {}
             self.futures_trade_flow = {}
+            self.crypto_open_interest = {}
             self.intraday_is_offset = False
             self.daily = {"bars": None, **_status_dict()}
             self.chain = {"metrics": None, **_status_dict()}
@@ -952,13 +954,16 @@ class MarketData:
     def refresh_futures_trade_flow(self) -> None:
         import httpx
         from ..edge_family_futures_flow import SYMBOLS, fetch_futures_flow_record
+        from ..config import CRYPTO_INSTRUMENTS
+        from ..crypto_open_interest import fetch_record
 
         with self._intraday_lock:
             code, revision = self.instrument_code, self._price_revision
-            if self.demo or code not in SYMBOLS or time.monotonic() < self._futures_flow_retry_at:
+            crypto = code in CRYPTO_INSTRUMENTS
+            if self.demo or (not crypto and code not in SYMBOLS) or time.monotonic() < self._futures_flow_retry_at:
                 return
         try:
-            record = fetch_futures_flow_record(code)
+            record = fetch_record(code) if crypto else fetch_futures_flow_record(code)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in {403, 418, 429, 451}:
                 with self._intraday_lock:
@@ -968,7 +973,10 @@ class MarketData:
             return
         with self._intraday_lock:
             if self.instrument_code == code and self._price_revision == revision and not self.demo:
-                self.futures_trade_flow = record
+                if crypto:
+                    self.crypto_open_interest = record
+                else:
+                    self.futures_trade_flow = record
 
     def refresh_decision_minute_reference(self, requested_code: str) -> None:
         """Separate actual minute inputs; never replace execution or5m model data."""
