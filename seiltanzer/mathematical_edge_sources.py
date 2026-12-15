@@ -207,9 +207,32 @@ def retained_crypto_source(code, captured, seed, cached, *, days=60):
     """
     seed = _exact_crypto_archive(seed, code, captured)
     cached = _exact_crypto_archive(cached, code, captured)
-    if seed is None:
-        return {**cached, 'collection_fallback': 'HASH_VERIFIED_EXACT_CONFIGURED_SOURCE_CACHE'} if cached else None
     start = captured-days*86400
+    if seed is None:
+        if cached is None:
+            return None
+        # Apply the same rolling interval as the direct archive. Never give
+        # retained data a new receipt time or trust cached coverage counters.
+        bars = sorted((row for row in cached['bars'] if start < row['bar_end_ts'] <= captured),
+                      key=lambda row: row['bar_end_ts'])
+        if not bars:
+            return None
+        digest = fingerprint(bars)
+        result = {**cached, 'bars': bars, 'coverage': source_coverage(bars),
+                  'source_sha256': digest, 'source_id': f'math-real-{code}-{digest[:24]}',
+                  'collection_fallback': 'HASH_VERIFIED_EXACT_CONFIGURED_SOURCE_CACHE'}
+        flow = result.pop('trade_flow_history', None)
+        flow_hash = result.pop('trade_flow_sha256', None)
+        if isinstance(flow, list) and flow and flow_hash == fingerprint(flow):
+            ends = {row['bar_end_ts'] for row in bars}
+            original_ends = {row['bar_end_ts'] for row in cached['bars']}
+            if not all(isinstance(row, dict) and number(row.get('bar_end_ts')) in original_ends
+                       for row in flow):
+                return result
+            kept = [row for row in flow if number(row['bar_end_ts']) in ends]
+            if kept:
+                result.update(trade_flow_history=kept, trade_flow_sha256=fingerprint(kept))
+        return result
     merged = {row['bar_end_ts']: row for row in (cached or {}).get('bars', []) if start < row['bar_end_ts'] <= captured}
     revised = sum(row['bar_end_ts'] in merged and merged[row['bar_end_ts']] != row for row in seed['bars'])
     merged.update({row['bar_end_ts']: row for row in seed['bars'] if start < row['bar_end_ts'] <= captured})
@@ -500,7 +523,11 @@ def collect_fresh_sources(captured, *, seed_sources=(), cache_dir=None, days=60,
         if code in COINBASE_PRODUCTS:
             exact_cached = _cache_load(cache_dir, code, 'Binance', captured)
             source = retained_crypto_source(code, captured, seeds.get(code), exact_cached, days=days)
-            if source is not None and source['coverage']['bar_count'] >= min(MAX_BARS, days*288-288):
+            # Binance daily files end at UTC midnight. A dense but dated
+            # cache (or an isolated new seed bar) must not suppress a refresh.
+            day_end = captured // 86400 * 86400
+            if (source is not None and source['coverage']['bar_count'] >= max(1, (days-1)*288)
+                    and any(row['bar_end_ts'] == day_end for row in source['bars'])):
                 # Old USD providers remain diagnostic caches/artifacts, never
                 # splice them into an exact Binance/USDT training series.
                 if not source.get('collection_fallback'):
@@ -525,7 +552,8 @@ def collect_fresh_sources(captured, *, seed_sources=(), cache_dir=None, days=60,
                         failures.append({'provider':'Coinbase Exchange', 'error':f'{type(exc).__name__}: {str(exc)[:250]}'})
                         related = cached
                     source = {**source, 'fresh_collection_errors': failures}
-                    _cache_save(cache_dir, source)
+                    if not source.get('collection_fallback'):
+                        _cache_save(cache_dir, source)
                     return code, source, failures, related
                 for provider, fetch in [('Coinbase Exchange', lambda: fetch_coinbase(code, captured, client, budget, days=days, cached=cached)),
                                          ('Kraken', lambda: fetch_kraken(code, captured, client, budget, cached=kraken_cached, days=days))]:

@@ -297,8 +297,22 @@ def install_ai_snapshot_budget_guard() -> None:
             budget = snapshot.setdefault("snapshot_budget", {})
             budget["degrade_level"] = "EMERGENCY_AUTHORITATIVE_TRANSPORT"
             size = _sync_final_bytes(ai_verdict, snapshot)
+        if size > ai_verdict._impl.SNAPSHOT_TARGET_BYTES:
+            from .operational_edge_compaction import pack_family_inputs
+            pack_family_inputs(snapshot)
+            size = _sync_final_bytes(ai_verdict, snapshot)
         if size >= ai_verdict._impl.SNAPSHOT_LIMIT_BYTES:
-            raise RuntimeError("AI authoritative snapshot exceeds hard byte budget")
+            # Compact only explanatory summaries. Inputs and every scored policy
+            # remain present, including clocks, weights, costs and risk limits.
+            for key in FAMILY_AUDITS:
+                audit = snapshot.get(key)
+                if isinstance(audit, dict):
+                    snapshot[key] = _compact_scalars(audit, (
+                        "contract_version", "available", "reason", "network_calls",
+                        "source_record_n", "models_loaded", "authority_role", "source_id"))
+            size = _sync_final_bytes(ai_verdict, snapshot)
+        if size >= ai_verdict._impl.SNAPSHOT_LIMIT_BYTES:
+            raise RuntimeError(f"AI authoritative snapshot exceeds hard byte budget ({size} bytes)")
 
     ai_verdict._enforce_snapshot_budget_with_report_integrity = failsoft
     ai_verdict._impl._enforce_snapshot_budget = failsoft

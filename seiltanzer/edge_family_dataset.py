@@ -85,7 +85,8 @@ def _source_declaration_reason(value, horizon, *, supporting=False):
 
 def _feature_snapshot(snapshot, horizon, review_id, exclusions):
     """Copy and filter original feature-producing paths, preserving rejections."""
-    frozen = deepcopy(snapshot)
+    from .operational_edge_compaction import family_input_view
+    frozen = deepcopy(family_input_view(snapshot))
 
     def admitted(value, path, *, supporting=False):
         reason = _source_declaration_reason(value, horizon, supporting=supporting)

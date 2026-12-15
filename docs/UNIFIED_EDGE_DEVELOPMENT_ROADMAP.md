@@ -1188,3 +1188,33 @@ for event training only. Require matching closes, remove conflicts, forbid
 interpolation and select by coverage before scoring. The runtime keeps the
 original five-minute forecast reference and execution quotes. The local
 transport, family and grid tests passed 133 checks. Live promotion is separate.
+
+### 2026-12-14 — frozen expert snapshot size
+
+PR #590 shipped as `34b3b429a9ac3d4c1685997d63afe6c9d54e580c`.
+Deployment 49307551227 passed. Model refresh 49313804636 verified 90 installed
+models with 44 historically supported and 194 NAS100 event labels. The
+subsequent live consumption check failed. The materializer repeatedly reported
+a snapshot over its hard byte limit while freezing expert inputs.
+
+Reproduced the exception with bounded individual roots. Add lossless frozen
+fact transport after normal compaction, preserve scored inputs and the 60 kB
+ceiling. Profile passed 497 tests including the overflow and corrupt transport
+cases. Check the actual live consumption receipt after the next deploy.
+
+PR #591 review reproduced post-capture clock acceptance inside compressed
+roots. Canonicalization now checks the decoded view and still hashes the
+original wire bytes. Both independent provider projections also use decoded
+facts before masking. Local validation passed 250 timestamp and decision
+tests and 116 provider and transport tests (overlapping suites).
+
+### 2026-12-15 — configured crypto training window
+
+Run 49319003452 retained BTCUSDT, ETHUSDT and SOLUSDT through 2026-10-25
+despite a December cutoff. Reproduced the dense stale cache shortcut and
+checked the rolling slice against the actual artifact. Require current
+UTC coverage from the verified bars, trim flow on identical endpoints and
+preserve original clocks on retrieval failure. Use the first closed monthly
+file for long windows to leave request budget for event and driver history.
+Local profile passed 172 checks. Confirm the three actual final bar clocks,
+model counts and live consumption on the release.

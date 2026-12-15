@@ -718,6 +718,8 @@ def _pool_components(components: list[dict]) -> list[dict]:
 def build_edge_family_evidence(snapshot: dict) -> dict:
     """Build eight honest readiness rows and optional measured action forecasts."""
     snapshot = _dict(snapshot)
+    from .operational_edge_compaction import family_input_view
+    snapshot = family_input_view(snapshot)
     instrument, cutoff = _instrument(snapshot), _num(snapshot.get("captured_ts"))
     families = {family: _base(family, instrument) for family in FAMILIES}
     result = {"contract_version": CONTRACT_VERSION, "instrument": instrument,

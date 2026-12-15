@@ -775,6 +775,15 @@ def attach_market_family_context(engine, snapshot):
                 'max_age_sec': 900., 'quality': 1., 'dependency_group': 'price_path'} for name in features}
         else:
             features, proof = facts[family]['features'], facts[family]['feature_provenance']
+            if family == 'event' and 'official_event_archive' in model:
+                # The inventory already records the validated fit. Its timing
+                # heads cannot run outside a verified release window.
+                from .edge_family_event_archive import current_event_observation
+                timing = current_event_observation(facts['macro'], code=code, cutoff=cutoff)
+                if timing is None:
+                    context.setdefault('rejected_models', {})[family] = 'NO_CURRENT_OFFICIAL_RELEASE_IN_EVENT_WINDOW'
+                    continue
+                features, proof = timing['features'], timing['feature_provenance']
             if 'treasury_macro_archive' in model or _uses_treasury_carry(model):
                 curve = _live_curve(model, snapshot, code, cutoff)
                 if curve is None:

@@ -45,8 +45,9 @@ def validate_no_future_timestamps(snapshot: dict, captured_ts: float,
     from .ai_provider_decision_packet import (INDEPENDENT_INPUT_MAX_BYTES, METRIC_TABLE_PACKET_VERSION,
                                                restore_decision_rows)
     from .option_metric_transport import is_encoded_option_state, unpack_option_state
+    from .operational_edge_compaction import family_input_view
     has_metric_table = snapshot.get('decision_packet_version') == METRIC_TABLE_PACKET_VERSION
-    snapshot = restore_decision_rows(snapshot)
+    snapshot = family_input_view(restore_decision_rows(snapshot))
     violations: list[str] = []
 
     def model_output_receipt(path: tuple[str, ...], timestamp: float) -> bool:

@@ -159,3 +159,73 @@ def compact_evidence_lineage(evidence):
         return {"lineage_budget_status": {"available": False, "reason": EXCLUDED_REASON,
                                           "partial_lineage_retained": False}}
     return result
+
+
+# Each eligible root has already passed the ordinary standalone 8 kB bound.
+# Keep the trained context on its own, independently verified wire contract.
+_FACT_ROOTS = ('edge_family_sources', 'macro_context_v1', 'macro_t0_context',
+               'treasury_context_v1', 'research_working_context')
+_FACT_FORMAT = 'frozen-family-json-zlib-v1'
+_FACT_LIMIT = 8000
+
+
+def _fact_bytes(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
+
+
+def pack_family_inputs(snapshot):
+    """Last transport tier. Never replace a raw fact unless it round-trips exactly."""
+    import base64
+    import hashlib
+    import zlib
+    from .ai_frozen_expert_inputs import expert_inputs_frozen
+    if not snapshot.get('captured_ts') or not expert_inputs_frozen(snapshot):
+        return
+    for key in _FACT_ROOTS:
+        value = snapshot.get(key)
+        if not isinstance(value, dict) or 'family_fact_encoding' in value:
+            continue
+        raw = _fact_bytes(value)
+        if not 512 <= len(raw) <= _FACT_LIMIT or json.loads(raw) != value:
+            continue
+        packed = {'family_fact_encoding': _FACT_FORMAT, 'root': key,
+                  'sha256': hashlib.sha256(key.encode()+b'\0'+raw).hexdigest(),
+                  'payload': base64.b64encode(zlib.compress(raw, 9)).decode('ascii')}
+        if len(_fact_bytes(packed)) < len(raw):
+            snapshot[key] = packed
+
+
+def _decode_fact(key, packet):
+    import base64
+    import hashlib
+    import zlib
+    try:
+        if (set(packet) != {'family_fact_encoding','root','sha256','payload'}
+                or packet['family_fact_encoding'] != _FACT_FORMAT or packet['root'] != key
+                or not isinstance(packet['payload'], str) or not 0 < len(packet['payload']) < _FACT_LIMIT
+                or not isinstance(packet['sha256'], str) or len(packet['sha256']) != 64):
+            raise ValueError
+        reader = zlib.decompressobj()
+        raw = reader.decompress(base64.b64decode(packet['payload'], validate=True), _FACT_LIMIT+1)
+        if (len(raw) > _FACT_LIMIT or not reader.eof or reader.unused_data or reader.unconsumed_tail
+                or hashlib.sha256(key.encode()+b'\0'+raw).hexdigest() != packet['sha256']):
+            raise ValueError
+        value = json.loads(raw)
+        if (not isinstance(value, dict) or 'family_fact_encoding' in value
+                or _fact_bytes(value) != raw):
+            raise ValueError
+        return value
+    except (ValueError, TypeError, RecursionError, OverflowError, zlib.error):
+        raise ValueError('FROZEN_FAMILY_FACT_INVALID') from None
+
+
+def family_input_view(snapshot):
+    """Decode bounded inputs for existing admission checks, without changing stored bytes."""
+    view = snapshot
+    for key in _FACT_ROOTS:
+        packet = snapshot.get(key)
+        if isinstance(packet, dict) and 'family_fact_encoding' in packet:
+            if view is snapshot:
+                view = dict(snapshot)
+            view[key] = _decode_fact(key, packet)
+    return view

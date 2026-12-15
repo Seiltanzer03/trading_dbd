@@ -145,7 +145,10 @@ def fetch_public_archive(code, captured, client, budget, *, days=60):
             raise ValueError('BINANCE_ARCHIVE_FILE_BOUND_EXCEEDED')
         # Only past complete months; the current partial month uses daily files.
         month_end = day.replace(day=1)+timedelta(days=calendar.monthrange(day.year, day.month)[1])
-        monthly = day.day == 1 and month_end <= stop and day.strftime('%Y-%m') not in unavailable_months
+        # A long window can start mid-month. Read that closed month once
+        # and retain only bars and matching trades inside the exact window.
+        monthly = ((day.day == 1 or days >= 31) and month_end <= stop
+                   and day.strftime('%Y-%m') not in unavailable_months)
         period = day.strftime('%Y-%m' if monthly else '%Y-%m-%d')
         filename = f'{symbol}-5m-{period}.zip'
         url = f'{BASE}/{"monthly" if monthly else "daily"}/klines/{symbol}/5m/{filename}'

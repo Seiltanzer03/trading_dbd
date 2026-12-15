@@ -86,6 +86,8 @@ def _continuous_tail(bars, cutoff):
 
 
 def _release_reference(snapshot, cutoff):
+    from .operational_edge_compaction import family_input_view
+    snapshot = family_input_view(snapshot)
     from .edge_family_adapters import _meta
     result = {'available': False, 'measurement_kind': 'PREVIOUS_RELEASE_REFERENCE_NOT_MARKET_CONSENSUS',
               'market_consensus_observed': False, 'prepublication_expectation_reconstructed': False}
@@ -256,6 +258,8 @@ def attach_research_working_context(engine, snapshot):
 
 
 def _valid_context(snapshot):
+    from .operational_edge_compaction import family_input_view
+    snapshot = family_input_view(snapshot)
     context = snapshot.get('research_working_context') or {}
     if (not isinstance(context, dict) or context.get('contract_version') != VERSION
             or context.get('available') is not True or simulated_evidence(context)

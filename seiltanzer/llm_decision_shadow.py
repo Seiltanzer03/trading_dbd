@@ -104,6 +104,8 @@ def _quant_policy(snapshot: dict[str, Any]) -> str | None:
 
 def _shadow_projection(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Keep decision-relevant compact facts without duplicating research ledgers."""
+    from .operational_edge_compaction import family_input_view
+    snapshot = family_input_view(snapshot)
     manager = snapshot.get("policy_manager") or {}
     manager_keys = (
         "policies",

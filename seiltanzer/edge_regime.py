@@ -39,6 +39,8 @@ def _dict(value: Any) -> dict:
 
 def _events(snapshot: dict, cutoff: float, instrument: str) -> list[dict]:
     """Observed release presence only: no calendar guess or surprise forecast."""
+    from .operational_edge_compaction import family_input_view
+    snapshot = family_input_view(snapshot)
     root = _dict(snapshot.get("macro_context_v1") or snapshot.get("macro_t0_context"))
     rows = [(str(key), _dict(row), True) for key, row in
             _dict(_dict(root.get("numeric_macro")).get("releases")).items()]

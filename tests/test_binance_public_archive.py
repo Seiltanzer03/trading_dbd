@@ -118,3 +118,24 @@ def test_collector_stops_after_denial_without_retry_or_alternate_host():
 def test_archive_uncompressed_size_is_bounded():
     with pytest.raises(ValueError, match='SIZE'):
         parse(zipped('0'*12_000_001))
+
+
+def test_long_refresh_reads_a_closed_leading_month_once_and_trims_bars_and_flow(monkeypatch):
+    module = archive_module()
+    cutoff = ts('2026-10-15')
+    lower = cutoff-31*86400
+    monkeypatch.setattr(module.time, 'time', lambda: cutoff+10)
+    calls = []
+    body = zipped(line()+line(start=lower-300)+line(start=lower))
+    def download(client, url, budget, limit):
+        calls.append(url)
+        if '/monthly/' not in url:
+            raise RuntimeError('BINANCE_ARCHIVE_HTTP_404')
+        return (f'{hashlib.sha256(body).hexdigest()}  {NAME}\n'.encode()
+                if url.endswith('.CHECKSUM') else body)
+    monkeypatch.setattr(module, '_download', download)
+    data = module.fetch_public_archive('BTCUSD', cutoff, Client(), RequestBudget(30, 0), days=31)
+    assert [r['bar_end_ts'] for r in data['bars']] == [lower+300]
+    assert [r['bar_end_ts'] for r in data['trade_flow_history']] == [lower+300]
+    assert sum('/monthly/' in url for url in calls) == 2
+    assert all('/monthly/' in url or '2026-10-' in url for url in calls)
