@@ -1218,3 +1218,47 @@ preserve original clocks on retrieval failure. Use the first closed monthly
 file for long windows to leave request budget for event and driver history.
 Local profile passed 172 checks. Confirm the three actual final bar clocks,
 model counts and live consumption on the release.
+
+### 2026-12-15 — lagged open interest for crypto positioning
+
+Base 8039502 (PR #591). Its preview 49614703366 restored 17059 aligned
+five-minute bars and trade observations per Binance symbol through Dec 15
+00:00 UTC. Validated 90 family models, 45 with historical support. This
+preview does not establish production runtime readiness.
+
+For BTCUSD, ETHUSD and SOLUSD, compare observed Binance USD-M futures
+open-interest changes against subsequent configured spot returns. Use
+the 5m and 15m log changes ending 10m before the completed forecast bar.
+The archive does not establish historical first-receipt times. Preserve real
+retrieval times, checksums and immutable daily identities. No inference of
+broker positions, execution prices or dealer inventory. A current, correctly
+keyed receipt and the existing model gates remain mandatory at inference.
+Daily archive reads are confined to the worker and remaining source budget.
+
+Cross-checked 288/288 USD-M open-interest levels per symbol for Dec 13
+against openInterestHist. Offline replay of verified Dec 9–13 archives on
+the preview's spot data produced 479 non-overlapping labels per asset.
+Only BTC movement had held-out support on this slice. These observations
+are independent of the final release check. Local profile passed 1550 tests.
+
+PR #592 preview 49616805121 collected six complete open-interest days for
+each symbol. It fitted 574 labels per asset. None of the three positioning
+models met held-out support on this window. This supersedes the five-day
+development result for interpreting that preview.
+
+The same branch adds a separate option response for the existing Deribit
+BTC and ETH volatility indices. The feature is the last observed completed
+minute close at a five-minute lag plus its 15-minute change. It is not a
+raw chain, a physical probability or a substitute for missing SOL data.
+Reject wrong currency, changed receipt, missing endpoints and stale input.
+Local readback from 8 pages per currency produced 478 non-overlapping labels
+for each asset. The actual published inventory and provider checks remain
+the release criteria.
+
+Two PR previews had identical six-day interest files but different rolling
+spot prefixes. The previous index offset shifted the non-overlapping labels.
+Anchor both new derivative families to exact UTC multiples of each horizon
+before scoring. A regression first failed on removal of one irrelevant old
+spot bar. Replaying all five panels with records from previews 49616805121
+and 49619967227 produced identical label hashes and fitted heads on each
+prefix. Fixed scheduling is not independent out-of-sample confirmation.

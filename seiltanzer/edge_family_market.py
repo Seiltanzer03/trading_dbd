@@ -138,7 +138,7 @@ def _history_rows(code, family, history, captured):
     return {cutoff: row for cutoff, row in result.items() if cutoff not in ambiguous}
 
 
-def market_dataset(code, family, bars, captured, horizon, *, related=None, history=None, bar_minutes=5):
+def market_dataset(code, family, bars, captured, horizon, *, related=None, history=None, bar_minutes=5, align_utc=False):
     if bar_minutes != 5 and not (family == 'session' and bar_minutes == 15 and horizon % 15 == 0):
         raise ValueError('FAMILY_TARGET_INTERVAL_INVALID')
     seconds = bar_minutes * 60
@@ -149,6 +149,10 @@ def market_dataset(code, family, bars, captured, horizon, *, related=None, histo
     observation_times = sorted(observations)
     for i in range(len(bars) - steps):
         start, end = bars[i]['bar_end_ts'], bars[i + steps]['bar_end_ts']
+        # A rolling source may lose an older spot candle even when every
+        # derivative observation is unchanged. Anchor these panels to UTC.
+        if align_utc and start % (horizon * 60):
+            continue
         if start < last_end or end - start != horizon * 60:
             continue
         if any(bars[j+1]['bar_end_ts'] - bars[j]['bar_end_ts'] != seconds for j in range(i, i+steps)):
@@ -281,7 +285,7 @@ def _fit_family(code, family, bars, captured, horizons, related, history, source
 
 def train_market_families(sources, captured, *, horizons=SEARCH_HORIZONS, feature_history=None,
                          macro_archive=None, related_sources=None, family_target_sources=None,
-                          futures_flow_sources=None, treasury_archive=None, event_receipts=None, event_series=None):
+                          futures_flow_sources=None, crypto_oi_sources=None, crypto_dvol_sources=None, treasury_archive=None, event_receipts=None, event_series=None):
     if number(captured) is None or captured <= 0 or not horizons or any(h not in SEARCH_HORIZONS for h in horizons):
         raise ValueError('INVALID_CAPTURE_OR_HORIZON')
     if not isinstance(sources, list) or len(sources) > 32:
@@ -351,6 +355,16 @@ def train_market_families(sources, captured, *, horizons=SEARCH_HORIZONS, featur
                 code_history = {}
             for family in FAMILIES:
                 observations = code_history.get(family)
+                if (family == 'option' and code in CRYPTO_INSTRUMENTS and observations is None
+                        and isinstance(crypto_dvol_sources, dict) and code in crypto_dvol_sources):
+                    from .crypto_dvol import fit as fit_dvol
+                    rows[family] = fit_dvol(code, bars, captured, horizons, crypto_dvol_sources[code], provenance)
+                    continue
+                if (family == 'positioning' and code in CRYPTO_INSTRUMENTS and observations is None
+                        and isinstance(crypto_oi_sources, dict) and code in crypto_oi_sources):
+                    from .crypto_open_interest import fit
+                    rows[family] = fit(code, bars, captured, horizons, crypto_oi_sources[code], provenance)
+                    continue
                 if family=='order_flow' and code in CRYPTO_INSTRUMENTS and 'trade_flow_history' in source:
                     from .edge_family_trade_flow import fit_trade_flow
                     rows[family]=fit_trade_flow(code,bars,captured,horizons,source,provenance)
@@ -513,6 +527,22 @@ def _model_reason(model, code, family, cutoff):
             return 'MARKET_MODEL_HEADS_INVALID'
         if not any(isinstance(row, dict) and 'head' in row for row in heads.values()):
             return 'MARKET_MODEL_HEADS_UNTRAINED'
+        uses_dvol = any(isinstance(h, dict) and isinstance(h.get('feature_names'), list)
+                        and any(isinstance(n, str) and n.startswith('option.dvol_')
+                                for n in h['feature_names']) for h in heads.values())
+        if ('crypto_dvol_archive' in model or uses_dvol
+                or (family == 'option' and model.get('features_are_captured_receipts') is False)):
+            from .crypto_dvol import archive_valid
+            if family != 'option' or not archive_valid(model, code, cutoff):
+                return 'MARKET_DVOL_ARCHIVE_INVALID'
+        uses_oi = any(isinstance(h, dict) and isinstance(h.get('feature_names'), list)
+                      and any(isinstance(n, str) and n.startswith('positioning.usdm_')
+                              for n in h['feature_names']) for h in heads.values())
+        if ('crypto_open_interest_archive' in model or uses_oi
+                or (family == 'positioning' and model.get('features_are_captured_receipts') is False)):
+            from .crypto_open_interest import archive_valid
+            if family != 'positioning' or not archive_valid(model, code, cutoff):
+                return 'MARKET_OI_ARCHIVE_INVALID'
         for row in heads.values():
             if not isinstance(row, dict):
                 return 'MARKET_MODEL_HEADS_INVALID'
@@ -803,6 +833,20 @@ def attach_market_family_context(engine, snapshot):
                     context.setdefault('rejected_models', {})[family] = flow_reason
                     continue
                 features,proof=flow['features'],flow['feature_provenance']
+            if family == 'option' and 'crypto_dvol_archive' in model:
+                from .crypto_dvol import live_input as live_dvol
+                dvol = live_dvol(getattr(feed,'crypto_dvol',None),code=code,cutoff=cutoff,origin=origin)
+                if dvol is None:
+                    context.setdefault('rejected_models',{})[family]='CURRENT_CRYPTO_DVOL_UNAVAILABLE'
+                    continue
+                features, proof = dvol['features'], dvol['feature_provenance']
+            if family == 'positioning' and 'crypto_open_interest_archive' in model:
+                from .crypto_open_interest import live_input
+                oi = live_input(getattr(feed,'crypto_open_interest',None),code=code,cutoff=cutoff,origin=origin)
+                if oi is None:
+                    context.setdefault('rejected_models',{})[family]='CURRENT_CRYPTO_OPEN_INTEREST_UNAVAILABLE'
+                    continue
+                features, proof = oi['features'], oi['feature_provenance']
             if family == 'positioning' and any(any(n.startswith('positioning.option_') for n in head.get('feature_names', []))
                     for head in model['heads'].values()):
                 from .option_family_inputs import option_family_input
@@ -911,6 +955,16 @@ def market_family_evidence(snapshot, families):
                     or (is_futures_flow and not live_proof_matches(proof.get(n), code=code, cutoff=cutoff, origin=origin))
                     for n,v in features.items())):
             row['forecast_rejections'].append({'reason': 'MARKET_FEATURE_CLOCK_OR_PROVENANCE_INVALID'}); continue
+        if 'crypto_dvol_archive' in model:
+            from .crypto_dvol import valid_input as valid_dvol
+            if not valid_dvol(features, proof, code, origin, cutoff):
+                row['forecast_rejections'].append({'reason': 'MARKET_DVOL_RECEIPT_INVALID'})
+                continue
+        if 'crypto_open_interest_archive' in model:
+            from .crypto_open_interest import valid_input
+            if not valid_input(features, proof, code, origin, cutoff):
+                row['forecast_rejections'].append({'reason': 'MARKET_OPEN_INTEREST_RECEIPT_INVALID'})
+                continue
         if family == 'session' and features != session_features(code, origin):
             row['forecast_rejections'].append({'reason': 'MARKET_SESSION_FEATURE_CONTRACT_INVALID'}); continue
         uses_curve = 'treasury_macro_archive' in model or _uses_treasury_carry(model)
