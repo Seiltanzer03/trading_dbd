@@ -1240,3 +1240,17 @@ against openInterestHist. Offline replay of verified Dec 9–13 archives on
 the preview's spot data produced 479 non-overlapping labels per asset.
 Only BTC movement had held-out support on this slice. These observations
 are independent of the final release check. Local profile passed 1550 tests.
+
+PR #592 preview 49616805121 collected six complete open-interest days for
+each symbol. It fitted 574 labels per asset. None of the three positioning
+models met held-out support on this window. This supersedes the five-day
+development result for interpreting that preview.
+
+The same branch adds a separate option response for the existing Deribit
+BTC and ETH volatility indices. The feature is the last observed completed
+minute close at a five-minute lag plus its 15-minute change. It is not a
+raw chain, a physical probability or a substitute for missing SOL data.
+Reject wrong currency, changed receipt, missing endpoints and stale input.
+Local readback from 8 pages per currency produced 478 non-overlapping labels
+for each asset. The actual published inventory and provider checks remain
+the release criteria.

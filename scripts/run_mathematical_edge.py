@@ -100,7 +100,7 @@ def _instrument_matrix(rows, sources, captured_ts):
 
 def build_report(sources, errors, captured_ts, horizons=SEARCH_HORIZONS, *, family_history=None,
                  macro_archive=None,previous_family_reports=None,related_sources=None,family_target_sources=None,
-                 futures_flow_sources=None, crypto_oi_sources=None, treasury_archive=None, event_receipts=None, event_series=None):
+                 futures_flow_sources=None, crypto_oi_sources=None, crypto_dvol_sources=None, treasury_archive=None, event_receipts=None, event_series=None):
     rows, audited_sources = {}, []
     errors = dict(errors)
     for source in sources:
@@ -133,6 +133,7 @@ def build_report(sources, errors, captured_ts, horizons=SEARCH_HORIZONS, *, fami
     family_models = train_market_families(sources, captured_ts, horizons=horizons,
         feature_history=family_history,macro_archive=macro_archive,related_sources=related_sources,
         family_target_sources=family_target_sources,futures_flow_sources=futures_flow_sources,crypto_oi_sources=crypto_oi_sources,
+        crypto_dvol_sources=crypto_dvol_sources,
         treasury_archive=treasury_archive, event_receipts=event_receipts, event_series=event_series)
     from seiltanzer.edge_family_model_retention import retain_fitted_families
     family_models,model_continuity=retain_fitted_families(family_models,previous_family_reports or [],captured_ts)
@@ -242,6 +243,7 @@ def main():
     futures_flow_sources = {}
     futures_flow_errors = {}
     crypto_oi_sources, crypto_oi_errors = {}, {}
+    crypto_dvol_sources, crypto_dvol_errors = {}, {}
     event_series = {}
     ism_receipts = []
     treasury_records = []
@@ -253,6 +255,7 @@ def main():
         family_target_sources=data.get('family_target_sources',[])
         futures_flow_sources=data.get('futures_flow_sources',{})
         crypto_oi_sources=data.get('crypto_oi_sources',{})
+        crypto_dvol_sources=data.get('crypto_dvol_sources',{})
         treasury_records=data.get('treasury_macro_sources',[])
         ism_receipts=data.get('historical_ism_receipts',[])
         event_series=data.get('event_reference_series',{})
@@ -315,6 +318,12 @@ def main():
                 crypto_oi_sources, crypto_oi_errors = collect(sources, captured, min(30., available_budget))
             else:
                 crypto_oi_errors['archive'] = 'ARCHIVE_ACCESS_DENIED' if denied else 'COLLECTION_TIME_BUDGET_EXHAUSTED'
+            from seiltanzer.crypto_dvol import collect as collect_dvol
+            available_budget = args.source_budget_seconds - (time.monotonic() - refresh_started)
+            if available_budget > 1:
+                crypto_dvol_sources, crypto_dvol_errors = collect_dvol(sources, captured, min(25., available_budget))
+            else:
+                crypto_dvol_errors['archive'] = 'COLLECTION_TIME_BUDGET_EXHAUSTED'
         present = {item.get('instrument') for item in diagnostic_sources}
         diagnostic_sources += [item for item in previous_related if item.get('instrument') not in present
             and item.get('provider') == 'Coinbase Exchange'][:3-len(diagnostic_sources)]
@@ -333,6 +342,7 @@ def main():
                                    'family_target_sources':family_target_sources,
                                    'futures_flow_sources':futures_flow_sources,
                                    'crypto_oi_sources':crypto_oi_sources,
+                                   'crypto_dvol_sources':crypto_dvol_sources,
                                    'treasury_macro_sources': treasury_records if treasury_archive is not None else [],
                                    'historical_ism_receipts':event_receipts['ism'],
                                    'event_reference_series':event_series,
@@ -352,10 +362,12 @@ def main():
     report = build_report(sources, errors, captured, horizons, family_history=family_history,
                          macro_archive=macro_archive,previous_family_reports=previous_family_reports,
                          related_sources=diagnostic_sources,family_target_sources=family_target_sources,
-                         futures_flow_sources=futures_flow_sources,crypto_oi_sources=crypto_oi_sources, treasury_archive=treasury_archive, event_receipts=event_receipts, event_series=event_series)
+                         futures_flow_sources=futures_flow_sources,crypto_oi_sources=crypto_oi_sources,
+                         crypto_dvol_sources=crypto_dvol_sources, treasury_archive=treasury_archive, event_receipts=event_receipts, event_series=event_series)
     report['family_reference_source_errors']=reference_errors
     report['futures_flow_source_errors']=futures_flow_errors
     report['crypto_oi_source_errors']=crypto_oi_errors
+    report['crypto_dvol_source_errors']=crypto_dvol_errors
     report['treasury_macro_source_errors'] = treasury_errors
     if macro_error is not None:
         report['historical_macro_source']={'available':False,'reason':macro_error}

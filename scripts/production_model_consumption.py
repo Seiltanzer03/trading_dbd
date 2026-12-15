@@ -135,6 +135,12 @@ def verify_futures_flow_provider(report):
                             fetch_futures_flow_record, live_futures_flow, 'TRAINED_FUTURES_FLOW_MODEL_UNAVAILABLE')
 
 
+def verify_dvol_provider(report):
+    from seiltanzer.crypto_dvol import CURRENCIES, CONTRACT, fetch_record, live_input
+    return _verify_provider(report, CURRENCIES, 'option', 'crypto_dvol_archive',
+                            CONTRACT, fetch_record, live_input, 'TRAINED_DVOL_MODEL_UNAVAILABLE')
+
+
 def verify_open_interest_provider(report):
     from seiltanzer.config import CRYPTO_INSTRUMENTS
     from seiltanzer.crypto_open_interest import CONTRACT, fetch_record, live_input
@@ -178,6 +184,7 @@ def verify_local(expected_sha,*,family_runtime=False):
     setup_coverage=verify_setup_coverage(report,expected_sha=expected_sha,captured_ts=time.time())
     print('ALL_SETUP_MODEL_COVERAGE='+json.dumps(setup_coverage),flush=True)
     if family_runtime:
+        print('DVOL_PROVIDER_STATUS='+json.dumps(verify_dvol_provider(report)),flush=True)
         futures_status = verify_futures_flow_provider(report)
         print('FUTURES_FLOW_PROVIDER_STATUS='+json.dumps(futures_status),flush=True)
         if not any(s in {'PROVIDER_HTTP_403','PROVIDER_HTTP_418','PROVIDER_HTTP_429','PROVIDER_HTTP_451'}
