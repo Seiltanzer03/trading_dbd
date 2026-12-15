@@ -592,3 +592,62 @@ def test_read_only_export_keeps_only_immutable_ism_timing_metadata(tmp_path, cap
     assert len(rows) == 1 and rows[0]['release_id'] == stored['release_id']
     assert not set(rows[0]).intersection({'pmi','change_pp','payload_json','html'})
     assert timing_receipts([],rows,now)['ism'] == rows
+
+
+@pytest.mark.parametrize('age_days,failed', [(50, False), (1, False), (1, True), (0, False)])
+def test_crypto_archive_reuse_requires_the_current_utc_window(tmp_path, monkeypatch, age_days, failed):
+    from seiltanzer import binance_public_archive
+    end = timestamp('2026-12-15T00:00:00Z')
+    cutoff = end + 3600
+    monkeypatch.setattr(source.time, 'time', lambda: cutoff)
+    def archive(last):
+        bars = [source._bar(last-i*300, 100, 102, 99, 101) for i in range(1, 577)]
+        item = source._make_source('BTCUSD','Binance','BTCUSDT',bars,last,{})
+        item.update(fetched_ts=last, receipt_observed_ts=last)
+        return item
+    cached = archive(end-age_days*86400)
+    # Cache metadata is not evidence that an archive actually covers the window.
+    cached['coverage'] = archive(end)['coverage']
+    source._cache_save(tmp_path, cached)
+    calls = []
+    def fetch(*args, **kwargs):
+        calls.append('archive')
+        if failed:
+            raise RuntimeError('BINANCE_ARCHIVE_HTTP_403')
+        return archive(end)
+    monkeypatch.setattr(binance_public_archive, 'fetch_public_archive', fetch)
+    related = source._make_source('BTCUSD','Coinbase Exchange','BTC-USD',archive(end)['bars'],cutoff,{})
+    monkeypatch.setattr(source, 'fetch_coinbase', lambda *a, **k: related)
+    rows, errors, attempts = source.collect_fresh_sources(cutoff, codes=['BTCUSD'], days=3,
+        cache_dir=tmp_path, client_factory=lambda: Client(lambda *args: None))
+    assert calls == (['archive'] if age_days else [])
+    assert not errors and len(rows) == 1
+    item = rows[0]
+    assert item['bars'][-1]['bar_end_ts'] == (end-86400 if failed else end)
+    assert item['source_sha256'] == source.fingerprint(item['bars'])
+    assert item['coverage'] == source.source_coverage(item['bars'])
+    if failed:
+        assert item['receipt_observed_ts'] == end-86400
+        assert 'HTTP_403' in attempts['BTCUSD']['failures'][0]['error']
+        assert item['collection_fallback'] == 'HASH_VERIFIED_EXACT_CONFIGURED_SOURCE_CACHE'
+        assert all(b['bar_end_ts'] > cutoff-3*86400 for b in item['bars'])
+
+
+def test_cache_only_rolling_window_preserves_original_trade_flow_and_receipt(monkeypatch):
+    end = timestamp('2026-12-15T00:00:00Z')
+    monkeypatch.setattr(source.time, 'time', lambda: end)
+    bars = [source._bar(end-i*300, 100, 102, 99, 101) for i in [290, 289, 2, 1]]
+    cached = source._make_source('SOLUSD', 'Binance', 'SOLUSDT', bars, end, {})
+    flow = [{'bar_end_ts': b['bar_end_ts'], 'trades': i+1} for i, b in enumerate(bars)]
+    cached.update(trade_flow_history=flow, trade_flow_sha256=source.fingerprint(flow))
+    before = source.fingerprint(cached)
+    result = source.retained_crypto_source('SOLUSD', end+60, None, cached, days=1)
+    assert source.fingerprint(cached) == before
+    assert result['bars'] == bars[-2:]
+    assert result['trade_flow_history'] == flow[-2:]
+    assert result['trade_flow_sha256'] == source.fingerprint(flow[-2:])
+    assert result['fetched_ts'] == result['receipt_observed_ts'] == end
+    assert source.retained_crypto_source('SOLUSD', end+86400, None, cached, days=1) is None
+    cached['trade_flow_sha256'] = '0'*64
+    result = source.retained_crypto_source('SOLUSD', end+60, None, cached, days=1)
+    assert 'trade_flow_history' not in result and 'trade_flow_sha256' not in result

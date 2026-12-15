@@ -1207,3 +1207,14 @@ roots. Canonicalization now checks the decoded view and still hashes the
 original wire bytes. Both independent provider projections also use decoded
 facts before masking. Local validation passed 250 timestamp and decision
 tests and 116 provider and transport tests (overlapping suites).
+
+### 2026-12-15 — configured crypto training window
+
+Run 49319003452 retained BTCUSDT, ETHUSDT and SOLUSDT through 2026-10-25
+despite a December cutoff. Reproduced the dense stale cache shortcut and
+checked the rolling slice against the actual artifact. Require current
+UTC coverage from the verified bars, trim flow on identical endpoints and
+preserve original clocks on retrieval failure. Use the first closed monthly
+file for long windows to leave request budget for event and driver history.
+Local profile passed 172 checks. Confirm the three actual final bar clocks,
+model counts and live consumption on the release.
