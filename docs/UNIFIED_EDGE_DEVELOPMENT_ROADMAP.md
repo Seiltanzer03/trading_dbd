@@ -1254,3 +1254,11 @@ Reject wrong currency, changed receipt, missing endpoints and stale input.
 Local readback from 8 pages per currency produced 478 non-overlapping labels
 for each asset. The actual published inventory and provider checks remain
 the release criteria.
+
+Two PR previews had identical six-day interest files but different rolling
+spot prefixes. The previous index offset shifted the non-overlapping labels.
+Anchor both new derivative families to exact UTC multiples of each horizon
+before scoring. A regression first failed on removal of one irrelevant old
+spot bar. Replaying all five panels with records from previews 49616805121
+and 49619967227 produced identical label hashes and fitted heads on each
+prefix. Fixed scheduling is not independent out-of-sample confirmation.

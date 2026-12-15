@@ -138,7 +138,7 @@ def _history_rows(code, family, history, captured):
     return {cutoff: row for cutoff, row in result.items() if cutoff not in ambiguous}
 
 
-def market_dataset(code, family, bars, captured, horizon, *, related=None, history=None, bar_minutes=5):
+def market_dataset(code, family, bars, captured, horizon, *, related=None, history=None, bar_minutes=5, align_utc=False):
     if bar_minutes != 5 and not (family == 'session' and bar_minutes == 15 and horizon % 15 == 0):
         raise ValueError('FAMILY_TARGET_INTERVAL_INVALID')
     seconds = bar_minutes * 60
@@ -149,6 +149,10 @@ def market_dataset(code, family, bars, captured, horizon, *, related=None, histo
     observation_times = sorted(observations)
     for i in range(len(bars) - steps):
         start, end = bars[i]['bar_end_ts'], bars[i + steps]['bar_end_ts']
+        # A rolling source may lose an older spot candle even when every
+        # derivative observation is unchanged. Anchor these panels to UTC.
+        if align_utc and start % (horizon * 60):
+            continue
         if start < last_end or end - start != horizon * 60:
             continue
         if any(bars[j+1]['bar_end_ts'] - bars[j]['bar_end_ts'] != seconds for j in range(i, i+steps)):

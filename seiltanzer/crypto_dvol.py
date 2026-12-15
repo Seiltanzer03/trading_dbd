@@ -189,6 +189,7 @@ def archive_valid(model,code,cutoff):
             and archive.get('currency') == CURRENCIES[code] and archive.get('contract_version') == CONTRACT
             and archive.get('historical_first_receipt_known') is False and archive.get('lag_seconds') == LAG
             and archive.get('target_quote_authority') is False and model.get('features_are_captured_receipts') is False
+            and model.get('origin_grid') == 'UTC_EPOCH_HORIZON_BOUNDARIES'
             and _valid_windows(archive.get('pages'),code,model['trained_at'],cutoff)
             and all(isinstance(h,dict) and ('head' not in h or h.get('feature_names')==NAMES)
                     for h in model['heads'].values()))
@@ -206,7 +207,7 @@ def fit(code,bars,captured,horizons,pages,provenance):
         points = {k:v for p in pages for k,v in p['points']}
         datasets = {}
         for horizon in horizons:
-            base = market_dataset(code,'session',bars,captured,horizon)
+            base = market_dataset(code,'session',bars,captured,horizon,align_utc=True)
             indices, x, groups = [], [], []
             for i, t0 in enumerate(base['times']):
                 end = int(t0)-LAG
@@ -223,7 +224,7 @@ def fit(code,bars,captured,horizons,pages,provenance):
                             datasets_override=datasets,feature_variation_required=True)
         if model.get('status')=='TRAINED':
             model.pop('model_sha256')
-            model.update(features_are_captured_receipts=False,
+            model.update(features_are_captured_receipts=False, origin_grid='UTC_EPOCH_HORIZON_BOUNDARIES',
                 historical_feature_availability='ARCHIVED_COMPLETED_INDEX_CANDLES_WITH_5M_LAG',
                 crypto_dvol_archive=dict(contract_version=CONTRACT,currency=CURRENCIES[code],
                     lag_seconds=LAG,pages=meta,historical_first_receipt_known=False,target_quote_authority=False))

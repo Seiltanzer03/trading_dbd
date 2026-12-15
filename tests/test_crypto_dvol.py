@@ -134,3 +134,20 @@ def test_available_dvol_provider_does_not_require_an_open_position(monkeypatch):
     result=verify_dvol_provider(report)
     assert seen==['BTCUSD'] and result['BTCUSD']=='CURRENT_INPUT_VERIFIED'
     assert result['ETHUSD']=='TRAINED_DVOL_MODEL_UNAVAILABLE' and 'SOLUSD' not in result
+
+
+def test_crypto_derivatives_use_a_fixed_utc_grid_independent_of_old_spot_prefix(monkeypatch):
+    from seiltanzer.edge_family_market import train_market_families
+    monkeypatch.setattr(dvol.time,'time',lambda:ORIGIN+15)
+    source, oi=training_inputs()
+    history=[page(end=ORIGIN-300-i*900*60,n=900) for i in range(8)]
+    def train(bars):
+        data=dict(source,bars=bars,source_sha256=dvol.fingerprint(bars))
+        return train_market_families([data],ORIGIN,horizons=(15,30,60,120),
+            crypto_dvol_sources={'BTCUSD':history},crypto_oi_sources={'BTCUSD':oi})['BTCUSD']
+    full=train(source['bars'])
+    shorter=train(source['bars'][1:])
+    for family in ('positioning','option'):
+        assert full[family]['dataset_sha256']==shorter[family]['dataset_sha256']
+        assert full[family]['heads']==shorter[family]['heads']
+        assert all(t%900==0 for t in full[family]['validation_time_boundaries'])

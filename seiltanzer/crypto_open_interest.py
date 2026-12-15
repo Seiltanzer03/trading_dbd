@@ -195,6 +195,7 @@ def archive_valid(model, code, cutoff):
     symbol = CRYPTO_INSTRUMENTS[code].binance_symbol
     files = proof.get('files')
     return (model.get('features_are_captured_receipts') is False
+            and model.get('origin_grid') == 'UTC_EPOCH_HORIZON_BOUNDARIES'
             and proof.get('contract_version') == CONTRACT and proof.get('symbol') == symbol
             and proof.get('provider') == PROVIDER and proof.get('lag_seconds') == LAG
             and proof.get('historical_first_receipt_known') is False
@@ -235,7 +236,7 @@ def fit(code, bars, captured, horizons, archive, provenance):
             files[day] = meta
         datasets = {}
         for horizon in horizons:
-            base = market_dataset(code,'session',bars,captured,horizon)
+            base = market_dataset(code,'session',bars,captured,horizon,align_utc=True)
             indices, x, groups = [], [], []
             for i, t0 in enumerate(base['times']):
                 obs = _changes(_values(points, float(t0)))
@@ -251,7 +252,7 @@ def fit(code, bars, captured, horizons, archive, provenance):
                             datasets_override=datasets,feature_variation_required=True)
         if model.get('status') == 'TRAINED':
             model.pop('model_sha256')
-            model.update(features_are_captured_receipts=False,
+            model.update(features_are_captured_receipts=False, origin_grid='UTC_EPOCH_HORIZON_BOUNDARIES',
                 historical_feature_availability='ARCHIVED_EXCHANGE_OBSERVATIONS_WITH_10M_LAG',
                 crypto_open_interest_archive=dict(contract_version=CONTRACT, provider=PROVIDER,
                     symbol=symbol, lag_seconds=LAG, files=files, historical_first_receipt_known=False,
